@@ -429,9 +429,11 @@ fun ChatScreen(
                 WorkspaceStrip(
                     workspace = ws,
                     githubBranch = ghLink?.branch,
+                    termuxEnabled = settings.termuxEnabled,
                     autoApprove = activeAutoApprove,
                     onOpenExplorer = onOpenWorkspaceExplorer,
                     onOpenGitHub = { showGitHubSync = true },
+                    onOpenTermuxSettings = onOpenSettings,
                     onToggleAutoApprove = vm::toggleAutoApprove,
                     onChangeWorkspace = { showWorkspacePicker = true },
                 )
@@ -603,9 +605,11 @@ fun ChatScreen(
 private fun WorkspaceStrip(
     workspace: WorkspaceRef,
     githubBranch: String?,
+    termuxEnabled: Boolean,
     autoApprove: Boolean,
     onOpenExplorer: () -> Unit,
     onOpenGitHub: () -> Unit,
+    onOpenTermuxSettings: () -> Unit,
     onToggleAutoApprove: () -> Unit,
     onChangeWorkspace: () -> Unit,
 ) {
@@ -613,85 +617,128 @@ private fun WorkspaceStrip(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        shape = MaterialTheme.shapes.medium,
+        shape = RoundedCornerShape(14.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            // 1. Satır: Proje adı (tam genişlik) + Dosyalar düğmesi
             Row(
-                modifier = Modifier.weight(1f).clip(MaterialTheme.shapes.small).clickable(onClick = onChangeWorkspace).padding(vertical = 2.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                Text(
-                    workspace.name,
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Surface(
-                shape = CircleShape,
-                color = if (githubBranch != null) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenGitHub),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onChangeWorkspace)
+                        .padding(vertical = 2.dp, horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(
-                        Icons.Default.CloudSync,
-                        contentDescription = "GitHub",
-                        modifier = Modifier.size(14.dp),
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     Text(
-                        githubBranch?.take(12) ?: "GitHub",
-                        style = MaterialTheme.typography.labelSmall,
+                        workspace.name,
+                        style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            }
-            Surface(
-                shape = CircleShape,
-                color = if (autoApprove) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                modifier = Modifier.clip(CircleShape).clickable(onClick = onToggleAutoApprove),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenExplorer),
                 ) {
-                    Icon(
-                        if (autoApprove) Icons.Default.Bolt else Icons.Default.Shield,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = if (autoApprove) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        if (autoApprove) "Otonom" else "Onaylı",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (autoApprove) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                        Text("Dosyalar", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 1)
+                    }
                 }
             }
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenExplorer),
+
+            // 2. Satır: Yatay kaydırılabilir durum & kontrol hapları (dar ekranda taşma yapmaz)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                Surface(
+                    shape = CircleShape,
+                    color = if (autoApprove) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.clip(CircleShape).clickable(onClick = onToggleAutoApprove),
                 ) {
-                    Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                    Text("Dosyalar", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            if (autoApprove) Icons.Default.Bolt else Icons.Default.Shield,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = if (autoApprove) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            if (autoApprove) "Otonom mod" else "Onaylı mod",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (autoApprove) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = if (githubBranch != null) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenGitHub),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.CloudSync,
+                            contentDescription = "GitHub",
+                            modifier = Modifier.size(13.dp),
+                            tint = if (githubBranch != null) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            githubBranch?.take(18) ?: "GitHub bağla",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (githubBranch != null) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = if (termuxEnabled) Color(0x2222C55E) else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenTermuxSettings),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.Terminal,
+                            contentDescription = "Termux",
+                            modifier = Modifier.size(13.dp),
+                            tint = if (termuxEnabled) Color(0xFF16A34A) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            if (termuxEnabled) "Termux açık" else "Termux kapalı",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (termuxEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }

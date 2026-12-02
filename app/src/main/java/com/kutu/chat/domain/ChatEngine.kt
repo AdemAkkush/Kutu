@@ -64,6 +64,8 @@ data class Generation(
     val pendingApproval: PendingApproval? = null,
     /** Kodlama ajanı döngü adımı (0 = normal sohbet). */
     val agentStep: Int = 0,
+    /** Kodlama ajanı için maksimum adım sayısı (ilerleme çubuğu için). */
+    val agentMaxSteps: Int = 0,
 )
 
 sealed interface EngineEvent {
@@ -548,6 +550,7 @@ class ChatEngine(
                     toolEvents = toolRecords.toList(),
                     pendingApproval = pendingApproval,
                     agentStep = currentStep,
+                    agentMaxSteps = maxSteps,
                 ))
             }
         }
@@ -631,7 +634,6 @@ class ChatEngine(
                         )
                         api.streamChat(settings, request).collect { event ->
                             if (event is StreamEvent.Chunk) {
-                                if (notice.isNotEmpty()) notice = ""
                                 if (firstTokenMs == 0L && (event.content.isNotEmpty() || event.reasoning.isNotEmpty() || event.toolCallDeltas.isNotEmpty())) {
                                     firstTokenMs = System.currentTimeMillis() - startedAt
                                 }
@@ -643,8 +645,19 @@ class ChatEngine(
                                     if (!delta.function?.name.isNullOrBlank()) acc.name.append(delta.function!!.name)
                                     if (!delta.function?.arguments.isNullOrEmpty()) acc.arguments.append(delta.function!!.arguments)
                                 }
-                                liveStepText = stepTextBuf.toString()
+                                val rawLive = stepTextBuf.toString()
+                                val tagStart = rawLive.indexOf("<tool_call>", ignoreCase = true)
+                                liveStepText = if (tagStart >= 0) rawLive.substring(0, tagStart).trimEnd() else rawLive
                                 liveStepReasoning = stepReasonBuf.toString()
+                                notice = when {
+                                    callAccumulators.isNotEmpty() -> {
+                                        val lastFn = callAccumulators.values.lastOrNull()?.name?.toString()?.trim().orEmpty()
+                                        if (lastFn.isNotBlank()) "Araç hazırlanıyor: ${AgentTools.displayTitle(lastFn)}…"
+                                        else "Araç çağrısı hazırlanıyor…"
+                                    }
+                                    tagStart >= 0 -> "Araç çağrısı hazırlanıyor…"
+                                    else -> ""
+                                }
                                 val now = System.currentTimeMillis()
                                 if (now - lastUi >= UI_THROTTLE_MS) {
                                     lastUi = now

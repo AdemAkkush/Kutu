@@ -1,6 +1,10 @@
 package com.kutu.chat.ui.agent
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -8,14 +12,22 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
@@ -33,6 +45,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -41,29 +54,39 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +99,59 @@ import com.kutu.chat.domain.agent.PendingApproval
 import com.kutu.chat.domain.agent.ToolStatus
 import com.kutu.chat.ui.theme.LocalCodeColors
 import com.kutu.chat.ui.theme.LocalDarkTheme
+import kotlinx.coroutines.delay
+
+private enum class ToolCategory { EXPLORE, FILE_EDIT, TERMINAL, GITHUB }
+
+private fun categorizeTool(name: String): ToolCategory = when (name) {
+    AgentTools.WRITE_FILE, AgentTools.EDIT_FILE, AgentTools.DELETE_FILE, AgentTools.MOVE_FILE -> ToolCategory.FILE_EDIT
+    AgentTools.RUN_SHELL, AgentTools.TERMUX_RUN -> ToolCategory.TERMINAL
+    AgentTools.GITHUB_STATUS, AgentTools.GITHUB_PULL, AgentTools.GITHUB_PUSH,
+    AgentTools.GITHUB_CI_STATUS, AgentTools.GITHUB_CI_LOGS, AgentTools.GITHUB_RUN_WORKFLOW,
+    AgentTools.GITHUB_ISSUES, AgentTools.GITHUB_CREATE_PR,
+    -> ToolCategory.GITHUB
+    else -> ToolCategory.EXPLORE
+}
+
+private sealed interface ToolDisplayItem {
+    data class Single(val record: AgentToolRecord) : ToolDisplayItem
+    data class ExploreGroup(val records: List<AgentToolRecord>) : ToolDisplayItem
+}
+
+/** Art arda gelen tamamlanmış salt-okunur keşif adımlarını (2+) tek açılır özet grubunda toplar. */
+private fun groupToolRecords(
+    events: List<AgentToolRecord>,
+    pendingApprovalId: String?,
+): List<ToolDisplayItem> {
+    val result = ArrayList<ToolDisplayItem>()
+    val exploreBuf = ArrayList<AgentToolRecord>()
+
+    fun flushExplore() {
+        when (exploreBuf.size) {
+            0 -> Unit
+            1 -> result.add(ToolDisplayItem.Single(exploreBuf[0]))
+            else -> result.add(ToolDisplayItem.ExploreGroup(exploreBuf.toList()))
+        }
+        exploreBuf.clear()
+    }
+
+    for (r in events) {
+        val awaiting = r.status == ToolStatus.AWAITING_APPROVAL && r.id == pendingApprovalId
+        val groupable = categorizeTool(r.name) == ToolCategory.EXPLORE &&
+            r.status == ToolStatus.COMPLETED && !awaiting
+        if (groupable) {
+            exploreBuf.add(r)
+        } else {
+            flushExplore()
+            result.add(ToolDisplayItem.Single(r))
+        }
+    }
+    flushExplore()
+    return result
+}
+
+private fun formatDuration(ms: Long): String =
+    if (ms < 1000) "$ms ms" else "%.1f sn".format(ms / 1000.0).replace('.', ',')
 
 @Composable
 fun ToolCallList(
@@ -86,54 +162,357 @@ fun ToolCallList(
     onUndo: (String) -> Unit,
 ) {
     if (events.isEmpty()) return
+    val grouped = remember(events, pendingApproval?.toolCallId) {
+        groupToolRecords(events, pendingApproval?.toolCallId)
+    }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        events.forEach { record ->
-            val awaiting = record.status == ToolStatus.AWAITING_APPROVAL && pendingApproval?.toolCallId == record.id
-            ToolCallCard(
-                record = record,
-                awaitingApproval = awaiting,
-                approvalDetail = if (awaiting) pendingApproval?.detail.orEmpty() else "",
-                canUndo = canUndo && record.status == ToolStatus.COMPLETED && record.checkpointId.isNotBlank(),
-                onApproval = onApproval,
-                onUndo = { onUndo(record.id) },
-            )
+        grouped.forEach { item ->
+            when (item) {
+                is ToolDisplayItem.ExploreGroup -> ExploreGroupCard(item.records)
+                is ToolDisplayItem.Single -> {
+                    val record = item.record
+                    val awaiting = record.status == ToolStatus.AWAITING_APPROVAL && pendingApproval?.toolCallId == record.id
+                    val undoable = canUndo && record.status == ToolStatus.COMPLETED && record.checkpointId.isNotBlank()
+                    when {
+                        awaiting -> ApprovalActionCard(
+                            record = record,
+                            approvalDetail = pendingApproval?.detail.orEmpty(),
+                            onApproval = onApproval,
+                        )
+                        categorizeTool(record.name) == ToolCategory.TERMINAL -> TerminalToolCard(
+                            record = record,
+                        )
+                        categorizeTool(record.name) == ToolCategory.FILE_EDIT -> FileChangeToolCard(
+                            record = record,
+                            canUndo = undoable,
+                            onUndo = { onUndo(record.id) },
+                        )
+                        categorizeTool(record.name) == ToolCategory.GITHUB -> GitHubToolCard(
+                            record = record,
+                            canUndo = undoable,
+                            onUndo = { onUndo(record.id) },
+                        )
+                        else -> ExploreStepCard(record = record)
+                    }
+                }
+            }
         }
     }
 }
 
+/** 1. Onay Bekleyen İşlem Kartı — yüksek kontrastlı kehribar çerçeve + taşmayan düğme dizilimi. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ToolCallCard(
+private fun ApprovalActionCard(
     record: AgentToolRecord,
-    awaitingApproval: Boolean,
     approvalDetail: String,
-    canUndo: Boolean,
     onApproval: (ApprovalDecision) -> Unit,
-    onUndo: () -> Unit,
 ) {
-    var expanded by remember(record.id, awaitingApproval) {
-        mutableStateOf(awaitingApproval || record.status == ToolStatus.ERROR)
-    }
     val dark = LocalDarkTheme.current
-    val addColor = if (dark) Color(0xFF4ADE80) else Color(0xFF15803D)
-    val delColor = if (dark) Color(0xFFF87171) else Color(0xFFB91C1C)
-    val warnColor = if (dark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val warnAccent = if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val warnBg = if (dark) Color(0xFF261E0F) else Color(0xFFFFFBEB)
+    val warnText = if (dark) Color(0xFFFDE68A) else Color(0xFF92400E)
+    val isTerminal = categorizeTool(record.name) == ToolCategory.TERMINAL
 
-    val borderColor = when {
-        awaitingApproval -> warnColor.copy(alpha = 0.7f)
-        record.status == ToolStatus.ERROR -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
-        else -> MaterialTheme.colorScheme.outlineVariant
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = warnBg,
+        border = BorderStroke(1.5.dp, warnAccent.copy(alpha = 0.75f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = warnAccent.copy(alpha = 0.2f),
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Shield, null, tint = warnAccent, modifier = Modifier.size(17.dp))
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            "Onayınız bekleniyor",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = warnText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        DiffStatPills(record.addedLines, record.removedLines)
+                    }
+                    Text(
+                        AgentTools.displayTitle(record.name) + if (record.summary.isNotBlank()) " · ${record.summary}" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (record.diff.isNotBlank()) {
+                UnifiedDiffView(record.diff)
+            } else if (approvalDetail.isNotBlank() || record.summary.isNotBlank()) {
+                val preview = approvalDetail.ifBlank { record.summary }
+                Surface(
+                    color = if (isTerminal) Color(0xFF11141B) else LocalCodeColors.current.background,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = if (isTerminal && !preview.startsWith("$")) "$ $preview" else preview,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = if (isTerminal) Color(0xFFE5E7EB) else LocalCodeColors.current.text,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = { onApproval(ApprovalDecision.APPROVE) },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Onayla", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = { onApproval(ApprovalDecision.REJECT) },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Icon(Icons.Default.Close, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Reddet", maxLines = 1, softWrap = false)
+                }
+                FilledTonalButton(
+                    onClick = { onApproval(ApprovalDecision.APPROVE_AND_AUTO) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = warnAccent.copy(alpha = 0.22f),
+                        contentColor = warnText,
+                    ),
+                ) {
+                    Icon(Icons.Default.Bolt, null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Otonom", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+/** 2. Terminal / Termux Konsol Kartı — koyu konsol penceresi, çıkış kodu rozeti, stdout/stderr ayrımı ve kopyala düğmesi. */
+@Composable
+private fun TerminalToolCard(record: AgentToolRecord) {
+    var expanded by remember(record.id) {
+        mutableStateOf(record.status == ToolStatus.ERROR || record.status == ToolStatus.RUNNING)
+    }
+    val termBg = Color(0xFF12161F)
+    val termHeader = Color(0xFF1B212E)
+    val termText = Color(0xFFE5E7EB)
+    val termMuted = Color(0xFF9CA3AF)
+    val okGreen = Color(0xFF4ADE80)
+    val errRed = Color(0xFFF87171)
+    val accentCyan = Color(0xFF38BDF8)
+    val isTermux = record.name == AgentTools.TERMUX_RUN
+    val borderColor = when (record.status) {
+        ToolStatus.ERROR -> errRed.copy(alpha = 0.65f)
+        ToolStatus.RUNNING -> accentCyan.copy(alpha = 0.65f)
+        else -> Color(0xFF2D3548)
     }
 
     Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        color = termBg,
         border = BorderStroke(1.dp, borderColor),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Terminal başlık şeridi
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(termHeader)
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    if (isTermux) Icons.Default.Build else Icons.Default.Terminal,
+                    contentDescription = null,
+                    tint = accentCyan,
+                    modifier = Modifier.size(16.dp),
+                )
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = accentCyan.copy(alpha = 0.16f),
+                ) {
+                    Text(
+                        if (isTermux) "Termux" else "Shell",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentCyan,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                Text(
+                    text = "$ ${record.summary}",
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    color = termText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                when (record.status) {
+                    ToolStatus.RUNNING -> CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = accentCyan,
+                    )
+                    ToolStatus.COMPLETED -> StatusChip("✓", okGreen)
+                    ToolStatus.ERROR -> StatusChip("Hata", errRed)
+                    ToolStatus.REJECTED -> StatusChip("Red", termMuted)
+                    else -> Unit
+                }
+                if (record.durationMs > 0 && record.status != ToolStatus.RUNNING) {
+                    Text(
+                        formatDuration(record.durationMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = termMuted,
+                        maxLines = 1,
+                    )
+                }
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = termMuted,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            AnimatedVisibility(visible = expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "$ ${record.summary}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = accentCyan,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (record.output.isNotBlank()) {
+                            CopySmallButton(record.output, tint = termMuted)
+                        }
+                    }
+                    if (record.output.isNotBlank()) {
+                        HorizontalDivider(color = Color(0xFF262E3F))
+                        val lines = remember(record.output) { record.output.take(4000).split('\n') }
+                        var inStderr = false
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState())
+                                .horizontalScroll(rememberScrollState()),
+                        ) {
+                            Column(modifier = Modifier.width(IntrinsicSize.Max)) {
+                                lines.forEach { line ->
+                                    if (line.trim() == "[stderr]") inStderr = true
+                                    Text(
+                                        text = line.ifEmpty { " " },
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 16.sp,
+                                        color = when {
+                                            line.trim() == "[stderr]" -> errRed
+                                            inStderr -> Color(0xFFFCA5A5)
+                                            line.contains("BUILD SUCCESSFUL") -> okGreen
+                                            line.contains("FAILED") || line.startsWith("e: ") -> errRed
+                                            else -> termText
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    } else if (record.status == ToolStatus.RUNNING) {
+                        Text(
+                            "Komut çalıştırılıyor…",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            color = termMuted,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 3. Kod / Dosya Değişikliği Kartı — sol renkli şerit, +N/-M hapları, tam genişlikli diff ve Geri Al düğmesi. */
+@Composable
+private fun FileChangeToolCard(
+    record: AgentToolRecord,
+    canUndo: Boolean,
+    onUndo: () -> Unit,
+) {
+    var expanded by remember(record.id) {
+        mutableStateOf(record.status == ToolStatus.ERROR)
+    }
+    val dark = LocalDarkTheme.current
+    val accent = when {
+        record.status == ToolStatus.ERROR -> MaterialTheme.colorScheme.error
+        record.status == ToolStatus.UNDONE -> MaterialTheme.colorScheme.tertiary
+        record.status == ToolStatus.REJECTED -> MaterialTheme.colorScheme.outline
+        record.name == AgentTools.DELETE_FILE -> if (dark) Color(0xFFF87171) else Color(0xFFDC2626)
+        record.name == AgentTools.MOVE_FILE -> if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
+        else -> if (dark) Color(0xFF4ADE80) else Color(0xFF16A34A)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    drawRect(color = accent, size = Size(4.dp.toPx(), size.height))
+                }
+                .padding(start = 4.dp),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -142,35 +521,131 @@ private fun ToolCallCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                when (record.status) {
-                    ToolStatus.RUNNING -> CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    ToolStatus.AWAITING_APPROVAL -> Icon(Icons.Default.Shield, null, tint = warnColor, modifier = Modifier.size(18.dp))
-                    ToolStatus.COMPLETED -> Icon(Icons.Default.CheckCircle, null, tint = addColor, modifier = Modifier.size(17.dp))
-                    ToolStatus.ERROR -> Icon(Icons.Default.ErrorOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(17.dp))
-                    ToolStatus.REJECTED -> Icon(Icons.Default.Close, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(17.dp))
-                    ToolStatus.UNDONE -> Icon(Icons.AutoMirrored.Filled.Undo, null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(17.dp))
-                }
-                Icon(toolIcon(record.name), null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                StatusLeadingIcon(record.status, accent)
+                Icon(toolIcon(record.name), null, tint = accent, modifier = Modifier.size(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Text(
                             AgentTools.displayTitle(record.name),
                             style = MaterialTheme.typography.labelLarge,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
-                        if (record.addedLines > 0 || record.removedLines > 0) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (record.addedLines > 0) {
-                                    Text("+${record.addedLines}", style = MaterialTheme.typography.labelSmall, color = addColor, fontFamily = FontFamily.Monospace)
-                                }
-                                if (record.removedLines > 0) {
-                                    Text("-${record.removedLines}", style = MaterialTheme.typography.labelSmall, color = delColor, fontFamily = FontFamily.Monospace)
-                                }
+                        DiffStatPills(record.addedLines, record.removedLines)
+                        if (record.status == ToolStatus.UNDONE) {
+                            StatusChip("Geri alındı", MaterialTheme.colorScheme.tertiary)
+                        } else if (record.status == ToolStatus.REJECTED) {
+                            StatusChip("Reddedildi", MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (record.summary.isNotBlank()) {
+                        Text(
+                            record.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            AnimatedVisibility(visible = expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (record.diff.isNotBlank()) {
+                        UnifiedDiffView(record.diff)
+                    }
+                    if (record.output.isNotBlank() && (record.diff.isBlank() || record.status == ToolStatus.ERROR)) {
+                        CodeOutputBox(record.output, isError = record.status == ToolStatus.ERROR)
+                    }
+                    if (canUndo) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = onUndo) {
+                                Icon(Icons.AutoMirrored.Filled.Undo, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Değişikliği geri al")
                             }
                         }
-                        if (record.status == ToolStatus.UNDONE) {
-                            Text("Geri alındı", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
-                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 4. GitHub & CI/CD İşlem Kartı — mor vurgulu, kategori etiketli (Sync / CI / PR / Issues) kart. */
+@Composable
+private fun GitHubToolCard(
+    record: AgentToolRecord,
+    canUndo: Boolean,
+    onUndo: () -> Unit,
+) {
+    var expanded by remember(record.id) {
+        mutableStateOf(
+            record.status == ToolStatus.ERROR ||
+                record.name in setOf(AgentTools.GITHUB_CI_STATUS, AgentTools.GITHUB_CREATE_PR, AgentTools.GITHUB_PUSH),
+        )
+    }
+    val dark = LocalDarkTheme.current
+    val ghAccent = if (dark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
+    val okColor = if (dark) Color(0xFF4ADE80) else Color(0xFF15803D)
+    val errColor = MaterialTheme.colorScheme.error
+    val badgeLabel = when (record.name) {
+        AgentTools.GITHUB_CI_STATUS, AgentTools.GITHUB_CI_LOGS, AgentTools.GITHUB_RUN_WORKFLOW -> "Actions CI"
+        AgentTools.GITHUB_ISSUES -> "Issues"
+        AgentTools.GITHUB_CREATE_PR -> "Pull Request"
+        else -> "GitHub Sync"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(
+            1.dp,
+            if (record.status == ToolStatus.ERROR) errColor.copy(alpha = 0.55f) else ghAccent.copy(alpha = 0.45f),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatusLeadingIcon(record.status, okColor)
+                Icon(toolIcon(record.name), null, tint = ghAccent, modifier = Modifier.size(17.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            AgentTools.displayTitle(record.name),
+                            style = MaterialTheme.typography.labelLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        StatusChip(badgeLabel, ghAccent)
                     }
                     if (record.summary.isNotBlank()) {
                         Text(
@@ -185,7 +660,7 @@ private fun ToolCallCard(
                 }
                 if (record.durationMs > 0 && record.status != ToolStatus.RUNNING) {
                     Text(
-                        if (record.durationMs < 1000) "${record.durationMs} ms" else "%.1f sn".format(record.durationMs / 1000.0),
+                        formatDuration(record.durationMs),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -198,87 +673,299 @@ private fun ToolCallCard(
                 )
             }
 
-            AnimatedVisibility(visible = expanded || awaitingApproval) {
+            AnimatedVisibility(visible = expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (awaitingApproval && approvalDetail.isNotBlank() && record.diff.isBlank()) {
-                        Surface(
-                            color = LocalCodeColors.current.background,
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                approvalDetail,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
-                                color = LocalCodeColors.current.text,
-                                modifier = Modifier.padding(10.dp),
-                            )
-                        }
-                    }
-                    if (record.diff.isNotBlank()) {
-                        UnifiedDiffView(record.diff)
-                    }
                     if (record.output.isNotBlank()) {
-                        Surface(
-                            color = LocalCodeColors.current.background,
-                            shape = MaterialTheme.shapes.small,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 220.dp)
-                                    .verticalScroll(rememberScrollState())
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(10.dp),
-                            ) {
-                                Text(
-                                    record.output.take(4000),
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 16.sp,
-                                    color = LocalCodeColors.current.text,
-                                )
-                            }
-                        }
+                        CodeOutputBox(record.output, isError = record.status == ToolStatus.ERROR)
                     }
-                    if (awaitingApproval) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Button(onClick = { onApproval(ApprovalDecision.APPROVE) }) {
-                                Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Onayla")
-                            }
-                            OutlinedButton(onClick = { onApproval(ApprovalDecision.REJECT) }) {
-                                Icon(Icons.Default.Close, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Reddet")
-                            }
-                            FilledTonalButton(onClick = { onApproval(ApprovalDecision.APPROVE_AND_AUTO) }) {
-                                Icon(Icons.Default.Bolt, null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(2.dp))
-                                Text("Otonom")
-                            }
-                        }
-                    } else if (canUndo) {
+                    if (canUndo) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             TextButton(onClick = onUndo) {
                                 Icon(Icons.AutoMirrored.Filled.Undo, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Değişikliği geri al")
+                                Text("Geri al")
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** 5a. Gruplanmış Keşif / İnceleme Kartı — birden çok dosya okuma/arama adımını temiz tek satırda özetler. */
+@Composable
+private fun ExploreGroupCard(records: List<AgentToolRecord>) {
+    var expanded by remember(records.firstOrNull()?.id) { mutableStateOf(false) }
+    val totalMs = remember(records) { records.sumOf { it.durationMs } }
+    val previewSummary = remember(records) {
+        records.mapNotNull { it.summary.takeIf { s -> s.isNotBlank() } }.distinct().take(3).joinToString(" · ")
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "${records.size} inceleme adımı tamamlandı",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (previewSummary.isNotBlank()) {
+                        Text(
+                            previewSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (totalMs > 0) {
+                    Text(
+                        formatDuration(totalMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            AnimatedVisibility(visible = expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    records.forEach { rec ->
+                        ExploreStepCard(record = rec, compact = true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 5b. Tekil Okuma / Arama / Outline / Web Satırı — kompakt ve sade görünüm. */
+@Composable
+private fun ExploreStepCard(record: AgentToolRecord, compact: Boolean = false) {
+    var expanded by remember(record.id) { mutableStateOf(record.status == ToolStatus.ERROR) }
+    val dark = LocalDarkTheme.current
+    val okColor = if (dark) Color(0xFF4ADE80) else Color(0xFF15803D)
+    val errColor = MaterialTheme.colorScheme.error
+
+    Surface(
+        shape = RoundedCornerShape(if (compact) 10.dp else 12.dp),
+        color = if (compact) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(
+            1.dp,
+            when (record.status) {
+                ToolStatus.ERROR -> errColor.copy(alpha = 0.5f)
+                ToolStatus.RUNNING -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+            },
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 11.dp, vertical = if (compact) 7.dp else 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatusLeadingIcon(record.status, okColor)
+                Icon(toolIcon(record.name), null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        AgentTools.displayTitle(record.name),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (record.summary.isNotBlank()) {
+                        Text(
+                            record.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (record.durationMs > 0 && record.status != ToolStatus.RUNNING) {
+                    Text(
+                        formatDuration(record.durationMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (record.output.isNotBlank()) {
+                    Icon(
+                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            AnimatedVisibility(visible = expanded && record.output.isNotBlank(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                Box(modifier = Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp)) {
+                    CodeOutputBox(record.output, isError = record.status == ToolStatus.ERROR)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusLeadingIcon(status: ToolStatus, okColor: Color) {
+    when (status) {
+        ToolStatus.RUNNING -> CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+        ToolStatus.COMPLETED -> Icon(Icons.Default.CheckCircle, null, tint = okColor, modifier = Modifier.size(16.dp))
+        ToolStatus.ERROR -> Icon(Icons.Default.ErrorOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+        ToolStatus.REJECTED -> Icon(Icons.Default.Close, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+        ToolStatus.UNDONE -> Icon(Icons.AutoMirrored.Filled.Undo, null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(16.dp))
+        ToolStatus.AWAITING_APPROVAL -> Icon(Icons.Default.Shield, null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(16.dp))
+    }
+}
+
+@Composable
+private fun StatusChip(label: String, color: Color) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = color.copy(alpha = 0.14f),
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = color,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun DiffStatPills(added: Int, removed: Int) {
+    if (added <= 0 && removed <= 0) return
+    val dark = LocalDarkTheme.current
+    val addColor = if (dark) Color(0xFF4ADE80) else Color(0xFF15803D)
+    val delColor = if (dark) Color(0xFFF87171) else Color(0xFFB91C1C)
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (added > 0) {
+            Surface(shape = RoundedCornerShape(5.dp), color = addColor.copy(alpha = 0.16f)) {
+                Text(
+                    "+$added",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    color = addColor,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        }
+        if (removed > 0) {
+            Surface(shape = RoundedCornerShape(5.dp), color = delColor.copy(alpha = 0.16f)) {
+                Text(
+                    "-$removed",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    color = delColor,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CopySmallButton(text: String, tint: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1400)
+            copied = false
+        }
+    }
+    IconButton(
+        onClick = {
+            clipboard.setText(AnnotatedString(text))
+            copied = true
+        },
+        modifier = Modifier.size(26.dp),
+    ) {
+        Icon(
+            if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
+            contentDescription = "Kopyala",
+            tint = if (copied) Color(0xFF4ADE80) else tint,
+            modifier = Modifier.size(14.dp),
+        )
+    }
+}
+
+@Composable
+private fun CodeOutputBox(output: String, isError: Boolean = false) {
+    val code = LocalCodeColors.current
+    Surface(
+        color = if (isError) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f) else code.background,
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 220.dp)
+                    .verticalScroll(rememberScrollState())
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 34.dp),
+            ) {
+                Text(
+                    output.take(4000),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = if (isError) MaterialTheme.colorScheme.onErrorContainer else code.text,
+                )
+            }
+            Box(modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)) {
+                CopySmallButton(output)
             }
         }
     }
@@ -297,10 +984,10 @@ fun UnifiedDiffView(diff: String) {
 
     Surface(
         color = code.background,
-        shape = MaterialTheme.shapes.small,
+        shape = RoundedCornerShape(10.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = 260.dp)
@@ -308,33 +995,37 @@ fun UnifiedDiffView(diff: String) {
                 .horizontalScroll(rememberScrollState())
                 .padding(vertical = 6.dp),
         ) {
-            lines.forEach { line ->
-                val isAdd = line.startsWith('+') && !line.startsWith("+++")
-                val isDel = line.startsWith('-') && !line.startsWith("---")
-                val isHunk = line.startsWith("@@") || line.startsWith("---") || line.startsWith("+++")
-                val bg = when {
-                    isAdd -> addBg
-                    isDel -> delBg
-                    else -> Color.Transparent
+            // IntrinsicSize.Max sayesinde yeşil/kırmızı satır vurgusu yatay kaydırmada tüm satır boyunca uzanır.
+            Column(modifier = Modifier.width(IntrinsicSize.Max)) {
+                lines.forEach { line ->
+                    val isAdd = line.startsWith('+') && !line.startsWith("+++")
+                    val isDel = line.startsWith('-') && !line.startsWith("---")
+                    val isHunk = line.startsWith("@@") || line.startsWith("---") || line.startsWith("+++")
+                    val bg = when {
+                        isAdd -> addBg
+                        isDel -> delBg
+                        else -> Color.Transparent
+                    }
+                    val fg = when {
+                        isAdd -> addFg
+                        isDel -> delFg
+                        isHunk -> hunkFg
+                        else -> code.text
+                    }
+                    Text(
+                        text = line.ifEmpty { " " },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = if (isHunk) FontWeight.SemiBold else FontWeight.Normal,
+                        color = fg,
+                        softWrap = false,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(bg)
+                            .padding(horizontal = 10.dp, vertical = 1.dp),
+                    )
                 }
-                val fg = when {
-                    isAdd -> addFg
-                    isDel -> delFg
-                    isHunk -> hunkFg
-                    else -> code.text
-                }
-                Text(
-                    text = line.ifEmpty { " " },
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = if (isHunk) FontWeight.SemiBold else FontWeight.Normal,
-                    color = fg,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(bg)
-                        .padding(horizontal = 10.dp, vertical = 1.dp),
-                )
             }
         }
     }
@@ -353,10 +1044,10 @@ private fun toolIcon(name: String): ImageVector = when (name) {
     AgentTools.MOVE_FILE -> Icons.AutoMirrored.Filled.DriveFileMove
     AgentTools.RUN_SHELL -> Icons.Default.Terminal
     AgentTools.TERMUX_RUN -> Icons.Default.Build
-    AgentTools.GITHUB_STATUS -> Icons.Default.CloudSync
+    AgentTools.GITHUB_STATUS -> Icons.Default.Hub
     AgentTools.GITHUB_PULL -> Icons.Default.CloudDownload
     AgentTools.GITHUB_PUSH -> Icons.Default.CloudUpload
-    AgentTools.GITHUB_CI_STATUS -> Icons.Default.Build
+    AgentTools.GITHUB_CI_STATUS -> Icons.Default.CloudSync
     AgentTools.GITHUB_CI_LOGS -> Icons.AutoMirrored.Filled.ReceiptLong
     AgentTools.GITHUB_RUN_WORKFLOW -> Icons.Default.PlayArrow
     AgentTools.GITHUB_ISSUES -> Icons.Default.BugReport

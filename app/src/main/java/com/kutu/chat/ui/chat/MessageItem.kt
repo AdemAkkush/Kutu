@@ -1,6 +1,11 @@
 package com.kutu.chat.ui.chat
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -8,39 +13,62 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SyncProblem
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,11 +76,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kutu.chat.data.db.MessageEntity
@@ -63,13 +96,18 @@ import com.kutu.chat.domain.ModelRef
 import com.kutu.chat.domain.Providers
 import com.kutu.chat.domain.Versions
 import com.kutu.chat.domain.agent.AgentToolEvents
+import com.kutu.chat.domain.agent.AgentToolRecord
+import com.kutu.chat.domain.agent.AgentTools
 import com.kutu.chat.domain.agent.ApprovalDecision
+import com.kutu.chat.domain.agent.ToolStatus
 import com.kutu.chat.domain.splitThinking
 import com.kutu.chat.ui.agent.ToolCallList
 import com.kutu.chat.ui.components.AttachmentStrip
 import com.kutu.chat.ui.components.KutuLogo
 import com.kutu.chat.ui.components.MarkdownView
 import com.kutu.chat.ui.components.TypingDots
+import com.kutu.chat.ui.theme.LocalDarkTheme
+import kotlinx.coroutines.delay
 
 /** "3,2 sn" biçiminde süre. */
 fun formatSeconds(ms: Long): String = "%.1f sn".format(ms / 1000.0).replace('.', ',')
@@ -153,6 +191,7 @@ fun AssistantMessage(
 ) {
     val versionCount = remember(message.versions) { Versions.count(message) }
     var overflow by remember { mutableStateOf(false) }
+    var copiedAnswer by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val streaming = generation != null && generation.messageId == message.id
     val rawText = if (streaming) generation!!.text else message.content
@@ -160,32 +199,79 @@ fun AssistantMessage(
     val toolEvents = if (streaming) generation!!.toolEvents else remember(message.toolEvents) { AgentToolEvents.parse(message.toolEvents) }
     val pendingApproval = if (streaming) generation!!.pendingApproval else null
     val split = remember(rawText, reasoning) { splitThinking(rawText, reasoning) }
-    val waiting = streaming && split.answer.isBlank() && split.thinking.isBlank() && toolEvents.isEmpty()
+    val waiting = streaming && split.answer.isBlank() && split.thinking.isBlank() && toolEvents.isEmpty() && generation!!.notice.isBlank()
     val ref = remember(message.model) { ModelRef.parse(message.model) }
 
+    LaunchedEffect(copiedAnswer) {
+        if (copiedAnswer) {
+            delay(1500)
+            copiedAnswer = false
+        }
+    }
+
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Başlık: logo + model + süre
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Başlık: logo + model + sağlayıcı + ajan özeti / süre
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             KutuLogo(22.dp)
             Text(
                 ref.display.ifBlank { "Asistan" },
                 style = MaterialTheme.typography.labelLarge,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
             if (ref.provider != Providers.NVIDIA) {
-                Text(Providers.name(ref.provider), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                ) {
+                    Text(
+                        Providers.name(ref.provider),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (!streaming && toolEvents.isNotEmpty()) {
+                AgentTurnSummaryPill(toolEvents)
             }
             if (!streaming && message.durationMs > 0) {
                 Text(
                     "· " + formatSeconds(message.durationMs),
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
                 )
             }
         }
 
+        // Canlı durum şeritleri (yeniden bağlanma / ajan adım ilerlemesi / ilk yanıt bekleme)
+        if (streaming) {
+            val notice = generation!!.notice
+            val isReconnect = notice.contains("Bağlantı", ignoreCase = true) || notice.contains("yeniden deneniyor", ignoreCase = true)
+            when {
+                isReconnect -> ReconnectStatusBanner(notice)
+                generation.agentStep > 0 -> LiveAgentStatusBar(
+                    step = generation.agentStep,
+                    maxSteps = generation.agentMaxSteps,
+                    notice = notice,
+                    toolEvents = toolEvents,
+                    awaitingApproval = pendingApproval != null,
+                    hasAnswer = split.answer.isNotBlank(),
+                )
+                notice.isNotBlank() -> LiveNoticePill(notice)
+                waiting -> WaitingResponsePill()
+            }
+        }
+
         if (split.thinking.isNotBlank()) {
-            ThinkingBlock(split.thinking, active = streaming && split.answer.isBlank())
+            ThinkingBlock(split.thinking, active = streaming && split.answer.isBlank() && toolEvents.none { it.status == ToolStatus.RUNNING })
         }
 
         if (toolEvents.isNotEmpty()) {
@@ -198,41 +284,31 @@ fun AssistantMessage(
             )
         }
 
-        if (streaming && generation!!.notice.isNotBlank()) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                Text(generation.notice, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
-            }
-        }
-
-        if (waiting) TypingDots(modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp))
-
         if (split.answer.isNotBlank()) {
             SelectionContainer { MarkdownView(split.answer) }
         }
 
         if (message.status == STATUS_ERROR && message.error.isNotBlank()) {
-            Surface(
-                color = MaterialTheme.colorScheme.errorContainer,
-                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                shape = MaterialTheme.shapes.medium,
-            ) {
-                Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 4.dp)) {
-                    Text(message.error, style = MaterialTheme.typography.bodyMedium)
-                    if (isLast) {
-                        Row(modifier = Modifier.offset(x = (-10).dp)) {
-                            if (message.content.isNotBlank()) TextButton(onClick = onContinue) { Text("Devam et") }
-                            TextButton(onClick = onRegenerate) { Text(if (message.content.isNotBlank()) "Baştan üret" else "Tekrar dene") }
-                            TextButton(onClick = onPickModel) { Text("Model değiştir") }
-                        }
-                    }
-                }
-            }
+            MessageErrorCard(
+                error = message.error,
+                hasPartialContent = message.content.isNotBlank(),
+                showActions = isLast,
+                onContinue = onContinue,
+                onRegenerate = onRegenerate,
+                onPickModel = onPickModel,
+            )
         }
 
         if (!streaming && split.answer.isNotBlank()) {
             Row(modifier = Modifier.offset(x = (-8).dp), verticalAlignment = Alignment.CenterVertically) {
-                ActionIcon(Icons.Default.ContentCopy, "Kopyala") { clipboard.setText(AnnotatedString(split.answer)) }
+                ActionIcon(
+                    if (copiedAnswer) Icons.Default.Check else Icons.Default.ContentCopy,
+                    if (copiedAnswer) "Kopyalandı" else "Kopyala",
+                    tint = if (copiedAnswer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                ) {
+                    clipboard.setText(AnnotatedString(split.answer))
+                    copiedAnswer = true
+                }
                 if (speaking && preparingSpeech) {
                     Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) }
                 } else {
@@ -261,39 +337,359 @@ fun AssistantMessage(
 }
 
 @Composable
-private fun ActionIcon(icon: ImageVector, description: String, enabled: Boolean = true, onClick: () -> Unit) {
+private fun AgentTurnSummaryPill(events: List<AgentToolRecord>) {
+    val totalAdded = remember(events) { events.sumOf { it.addedLines } }
+    val totalRemoved = remember(events) { events.sumOf { it.removedLines } }
+    val label = buildString {
+        append("${events.size} araç")
+        if (totalAdded > 0 || totalRemoved > 0) {
+            append(" · +$totalAdded -$totalRemoved")
+        }
+    }
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Icon(Icons.Default.Bolt, null, modifier = Modifier.size(11.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun WaitingResponsePill() {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TypingDots()
+            Text(
+                "Yanıt hazırlanıyor…",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveNoticePill(notice: String) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+            Text(
+                notice,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReconnectStatusBanner(notice: String) {
+    val dark = LocalDarkTheme.current
+    val warnAccent = if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val warnBg = if (dark) Color(0xFF261E0F) else Color(0xFFFFFBEB)
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = warnBg,
+        border = BorderStroke(1.dp, warnAccent.copy(alpha = 0.6f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Default.SyncProblem, null, tint = warnAccent, modifier = Modifier.size(18.dp))
+            Text(
+                notice,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = warnAccent)
+        }
+    }
+}
+
+@Composable
+private fun LiveAgentStatusBar(
+    step: Int,
+    maxSteps: Int,
+    notice: String,
+    toolEvents: List<AgentToolRecord>,
+    awaitingApproval: Boolean,
+    hasAnswer: Boolean,
+) {
+    val dark = LocalDarkTheme.current
+    val runningTool = toolEvents.lastOrNull { it.status == ToolStatus.RUNNING }
+    val warnAccent = if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val phaseText = when {
+        awaitingApproval -> "Kullanıcı onayı bekleniyor"
+        runningTool != null -> "${AgentTools.displayTitle(runningTool.name)} çalışıyor…"
+        notice.isNotBlank() && !notice.startsWith("Adım ") -> notice
+        hasAnswer -> "Yanıt yazılıyor…"
+        else -> "Planlanıyor…"
+    }
+    val stepLabel = if (maxSteps > 0) "Adım $step/$maxSteps" else "Adım $step"
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (awaitingApproval) warnAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+        border = BorderStroke(
+            1.dp,
+            if (awaitingApproval) warnAccent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (awaitingApproval) {
+                    Icon(Icons.Default.Shield, null, tint = warnAccent, modifier = Modifier.size(16.dp))
+                } else {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                ) {
+                    Text(
+                        stepLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                Text(
+                    phaseText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (!awaitingApproval) {
+                if (maxSteps > 0) {
+                    LinearProgressIndicator(
+                        progress = { (step.toFloat() / maxSteps.toFloat()).coerceIn(0.05f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MessageErrorCard(
+    error: String,
+    hasPartialContent: Boolean,
+    showActions: Boolean,
+    onContinue: () -> Unit,
+    onRegenerate: () -> Unit,
+    onPickModel: () -> Unit,
+) {
+    val isInterrupted = error.contains("yarıda kesildi", ignoreCase = true) ||
+        error.contains("durduruldu", ignoreCase = true)
+    val dark = LocalDarkTheme.current
+    val clipboard = LocalClipboardManager.current
+    val bg = if (isInterrupted) {
+        if (dark) Color(0xFF261E0F) else Color(0xFFFFFBEB)
+    } else {
+        MaterialTheme.colorScheme.errorContainer
+    }
+    val fg = if (isInterrupted) {
+        if (dark) Color(0xFFFDE68A) else Color(0xFF92400E)
+    } else {
+        MaterialTheme.colorScheme.onErrorContainer
+    }
+    val border = if (isInterrupted) {
+        (if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)).copy(alpha = 0.55f)
+    } else {
+        MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+    }
+
+    Surface(
+        color = bg,
+        contentColor = fg,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, border),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(
+                    if (isInterrupted) Icons.Default.Info else Icons.Default.ErrorOutline,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    if (isInterrupted) "Yanıt yarıda kesildi" else "İşlem tamamlanamadı",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = { clipboard.setText(AnnotatedString(error)) },
+                    modifier = Modifier.size(28.dp),
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = "Hatayı kopyala", tint = fg, modifier = Modifier.size(15.dp))
+                }
+            }
+            Text(error, style = MaterialTheme.typography.bodySmall, color = fg)
+            if (showActions) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (hasPartialContent) {
+                        Button(
+                            onClick = onContinue,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Devam et", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onRegenerate,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(if (hasPartialContent) "Baştan üret" else "Tekrar dene", maxLines = 1, softWrap = false)
+                    }
+                    TextButton(
+                        onClick = onPickModel,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text("Model değiştir", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionIcon(
+    icon: ImageVector,
+    description: String,
+    enabled: Boolean = true,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    onClick: () -> Unit,
+) {
     IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(38.dp)) {
-        Icon(icon, contentDescription = description, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.35f))
+        Icon(icon, contentDescription = description, modifier = Modifier.size(18.dp), tint = tint.copy(alpha = if (enabled) 1f else 0.35f))
     }
 }
 
 @Composable
 private fun ThinkingBlock(text: String, active: Boolean) {
     var expanded by remember { mutableStateOf(false) }
+    val wordCount = remember(text) { text.trim().split(Regex("\\s+")).count { it.isNotEmpty() } }
+    val stripeColor = MaterialTheme.colorScheme.tertiary.copy(alpha = if (active) 0.9f else 0.5f)
     Surface(
-        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
-        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.38f),
+        border = BorderStroke(
+            1.dp,
+            if (active) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+        ),
+        shape = RoundedCornerShape(12.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.clickable { expanded = !expanded }.padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .drawBehind {
+                    drawRect(color = stripeColor, size = Size(3.dp.toPx(), size.height))
+                }
+                .clickable { expanded = !expanded }
+                .padding(start = 15.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.tertiary)
+                Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.tertiary)
                 Text(
                     if (active) "Düşünüyor…" else "Düşünce süreci",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (active) TypingDots(color = MaterialTheme.colorScheme.tertiary)
-                Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            AnimatedVisibility(visible = expanded) {
-                Text(
-                    text,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp),
+                if (active) {
+                    TypingDots(color = MaterialTheme.colorScheme.tertiary)
+                } else if (wordCount > 0) {
+                    Text(
+                        "$wordCount kelime",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
                 )
+            }
+            AnimatedVisibility(visible = expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
