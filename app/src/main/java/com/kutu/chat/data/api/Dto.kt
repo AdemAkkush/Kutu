@@ -1,5 +1,7 @@
 package com.kutu.chat.data.api
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -18,9 +20,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ToolDefinition(
-    val type: String = "function",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val type: String = "function",
     val function: ToolFunctionDef,
 )
 
@@ -31,10 +34,11 @@ data class ToolFunctionDef(
     val parameters: JsonObject,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class ToolCallDto(
     val id: String,
-    val type: String = "function",
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS) val type: String = "function",
     val function: ToolCallFunctionDto,
 )
 

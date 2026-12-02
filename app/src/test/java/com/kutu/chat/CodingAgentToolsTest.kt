@@ -163,4 +163,35 @@ class CodingAgentToolsTest {
         assertTrue(parsed.calls[0].function.arguments.contains("src/Main.kt"))
         assertEquals("Önce dosyayı okuyayım.", parsed.cleanedText)
     }
+
+    @Test fun serializedToolDefinitionsAlwaysIncludeTypeFunction() {
+        val defs = AgentTools.definitions(includeShell = true, includeGitHub = true)
+        val req = com.kutu.chat.data.api.ChatRequest(
+            model = "nvidia/nemotron-3.5-super-vl-120b-a12b",
+            messages = listOf(com.kutu.chat.data.api.ChatMessageDto("user", "test")),
+            stream = true,
+            tools = defs,
+            toolChoice = "auto",
+        )
+        val encoded = kotlinx.serialization.json.Json.encodeToString(
+            com.kutu.chat.data.api.ChatRequest.serializer(),
+            req,
+        )
+        val json = com.kutu.chat.data.api.NvidiaApi.JSON.encodeToString(
+            com.kutu.chat.data.api.ChatRequest.serializer(),
+            req,
+        )
+        for (raw in listOf(encoded, json)) {
+            val root = com.kutu.chat.data.api.NvidiaApi.JSON.parseToJsonElement(raw) as kotlinx.serialization.json.JsonObject
+            val tools = root["tools"] as kotlinx.serialization.json.JsonArray
+            assertEquals(defs.size, tools.size)
+            tools.forEach { el ->
+                val obj = el as kotlinx.serialization.json.JsonObject
+                assertEquals(
+                    "\"function\"",
+                    obj["type"]?.toString(),
+                )
+            }
+        }
+    }
 }

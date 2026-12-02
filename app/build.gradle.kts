@@ -23,8 +23,9 @@ android {
         applicationId = "com.kutu.chat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        val ciRun = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+        versionCode = 10 + ciRun
+        versionName = if (ciRun > 0) "1.2.$ciRun" else "1.2"
     }
 
     signingConfigs {
