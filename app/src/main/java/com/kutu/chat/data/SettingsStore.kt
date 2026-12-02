@@ -74,6 +74,10 @@ data class AppSettings(
     val agentAutoApproveDefault: Boolean = false,
     /** Kodlama ajanının tek istekte yapabileceği en fazla araç/düşünme adımı. */
     val agentMaxSteps: Int = 20,
+    /** GitHub Personal Access Token (Android Keystore ile şifreli saklanır). */
+    val githubToken: String = "",
+    /** Doğrulanmış GitHub kullanıcı adı (örn. AdemAkkush). */
+    val githubUser: String = "",
 ) {
     fun keyFor(provider: String): String = if (provider == Providers.NVIDIA) apiKey else providerKeys[provider].orEmpty()
 
@@ -108,6 +112,7 @@ class SettingsStore(private val context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val secure: SharedPreferences? = createSecurePrefs(context)
     private var memoryOnlyKey = ""
+    private var memoryOnlyGithubToken = ""
     private val memoryOnlyKeys = HashMap<String, String>()
 
     private val _settings = MutableStateFlow(load())
@@ -181,11 +186,14 @@ class SettingsStore(private val context: Context) {
             dynamicColor = prefs.getBoolean("dynamicColor", d.dynamicColor),
             agentAutoApproveDefault = prefs.getBoolean("agentAutoApproveDefault", d.agentAutoApproveDefault),
             agentMaxSteps = prefs.getInt("agentMaxSteps", d.agentMaxSteps).coerceIn(5, 40),
+            githubToken = readGithubToken(),
+            githubUser = prefs.getString("githubUser", "") ?: "",
         )
     }
 
     private fun save(s: AppSettings) {
         writeKey(s.apiKey)
+        writeGithubToken(s.githubToken)
         writeProviderKeys(s.providerKeys)
         prefs.edit()
             .putString("customBaseUrl", s.customBaseUrl)
@@ -194,6 +202,7 @@ class SettingsStore(private val context: Context) {
             .putBoolean("dynamicColor", s.dynamicColor)
             .putBoolean("agentAutoApproveDefault", s.agentAutoApproveDefault)
             .putInt("agentMaxSteps", s.agentMaxSteps)
+            .putString("githubUser", s.githubUser)
             .putString("baseUrl", s.baseUrl)
             .putString("defaultModel", s.defaultModel)
             .putString("memoryModel", s.memoryModel)
@@ -220,6 +229,12 @@ class SettingsStore(private val context: Context) {
     }
 
     private fun readKey(): String = secure?.getString("apiKey", "").orEmpty().ifEmpty { memoryOnlyKey }
+
+    private fun readGithubToken(): String = secure?.getString("githubToken", "").orEmpty().ifEmpty { memoryOnlyGithubToken }
+
+    private fun writeGithubToken(token: String) {
+        if (secure != null) secure.edit().putString("githubToken", token).apply() else memoryOnlyGithubToken = token
+    }
 
     private fun readProviderKey(id: String): String =
         secure?.getString("key.$id", "").orEmpty().ifEmpty { memoryOnlyKeys[id].orEmpty() }

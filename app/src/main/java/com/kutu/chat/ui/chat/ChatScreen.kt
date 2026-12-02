@@ -114,6 +114,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Folder
@@ -137,6 +138,7 @@ import com.kutu.chat.ui.components.ProviderDot
 import com.kutu.chat.ui.components.describeModel
 import com.kutu.chat.ui.components.describeModels
 import com.kutu.chat.ui.theme.KutuBrand
+import com.kutu.chat.ui.workspace.GitHubSyncSheet
 import com.kutu.chat.ui.workspace.WorkspacePickerSheet
 import java.io.File
 import java.util.Locale
@@ -202,6 +204,7 @@ fun ChatScreen(
 
     var pickerMode by remember { mutableStateOf<PickerMode?>(null) }
     var showWorkspacePicker by remember { mutableStateOf(false) }
+    var showGitHubSync by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var showSystemPrompt by remember { mutableStateOf(false) }
@@ -422,10 +425,13 @@ fun ChatScreen(
                 .imePadding(),
         ) {
             activeWorkspace?.let { ws ->
+                val ghLink = remember(ws.uri, vm.workspaceRefreshTick, showGitHubSync) { vm.github.getLink(ws.uri) }
                 WorkspaceStrip(
                     workspace = ws,
+                    githubBranch = ghLink?.branch,
                     autoApprove = activeAutoApprove,
                     onOpenExplorer = onOpenWorkspaceExplorer,
+                    onOpenGitHub = { showGitHubSync = true },
                     onToggleAutoApprove = vm::toggleAutoApprove,
                     onChangeWorkspace = { showWorkspacePicker = true },
                 )
@@ -481,6 +487,23 @@ fun ChatScreen(
         }
     }
 
+    if (showGitHubSync && activeWorkspace != null) {
+        val ws = activeWorkspace!!
+        GitHubSyncSheet(
+            workspaceUri = ws.uri,
+            workspaceName = ws.name,
+            chatId = chat?.id ?: 0L,
+            githubToken = settings.githubToken,
+            githubUser = settings.githubUser,
+            githubSync = vm.github,
+            workspaces = vm.workspaces,
+            checkpoints = vm.checkpoints,
+            onSynced = { vm.workspaceRefreshTick++ },
+            onOpenSettings = onOpenSettings,
+            onDismiss = { showGitHubSync = false },
+        )
+    }
+
     if (showWorkspacePicker) {
         val internalProjects = remember(vm.workspaceRefreshTick, showWorkspacePicker) { vm.workspaces.listInternalWorkspaces() }
         val recentWorkspaces = remember(vm.workspaceRefreshTick, showWorkspacePicker) { vm.workspaces.recentWorkspaces() }
@@ -491,8 +514,17 @@ fun ChatScreen(
             recentWorkspaces = recentWorkspaces,
             hasAllFilesAccess = allFiles,
             error = vm.workspaceError,
+            githubToken = settings.githubToken,
+            githubSync = vm.github,
+            cloningGitHub = vm.cloningGitHub,
             onSelectWorkspace = vm::attachWorkspace,
             onCreateInternal = vm::createAndAttachWorkspace,
+            onCloneGitHub = { owner, repo, branch ->
+                vm.cloneFromGitHub(owner, repo, branch) { msg ->
+                    showWorkspacePicker = false
+                    scope.launch { snackbar.showSnackbar(msg) }
+                }
+            },
             onDeleteInternal = vm::deleteInternalWorkspace,
             onPickSafFolder = {
                 try {
@@ -568,8 +600,10 @@ fun ChatScreen(
 @Composable
 private fun WorkspaceStrip(
     workspace: WorkspaceRef,
+    githubBranch: String?,
     autoApprove: Boolean,
     onOpenExplorer: () -> Unit,
+    onOpenGitHub: () -> Unit,
     onToggleAutoApprove: () -> Unit,
     onChangeWorkspace: () -> Unit,
 ) {
@@ -582,7 +616,7 @@ private fun WorkspaceStrip(
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier.weight(1f).clip(MaterialTheme.shapes.small).clickable(onClick = onChangeWorkspace).padding(vertical = 2.dp),
@@ -596,6 +630,30 @@ private fun WorkspaceStrip(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            Surface(
+                shape = CircleShape,
+                color = if (githubBranch != null) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenGitHub),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        Icons.Default.CloudSync,
+                        contentDescription = "GitHub",
+                        modifier = Modifier.size(14.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        githubBranch?.take(12) ?: "GitHub",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             Surface(
                 shape = CircleShape,

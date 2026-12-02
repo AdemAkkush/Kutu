@@ -19,6 +19,7 @@ import com.kutu.chat.data.db.ROLE_USER
 import com.kutu.chat.data.db.STATUS_DONE
 import com.kutu.chat.data.db.STATUS_ERROR
 import com.kutu.chat.data.db.STATUS_STREAMING
+import com.kutu.chat.data.github.GitHubSyncManager
 import com.kutu.chat.data.workspace.CheckpointStore
 import com.kutu.chat.data.workspace.WorkspaceBackend
 import com.kutu.chat.domain.agent.AgentSystemPrompt
@@ -83,6 +84,7 @@ class ChatEngine(
     private val scope: CoroutineScope,
     private val workspaceOpener: ((String) -> WorkspaceBackend)? = null,
     private val checkpoints: CheckpointStore? = null,
+    private val githubSync: GitHubSyncManager? = null,
 ) {
     private val chats = db.chatDao()
     private val messages = db.messageDao()
@@ -553,10 +555,18 @@ class ChatEngine(
         try {
             val backend = workspaceOpener!!.invoke(chat.workspaceUri)
             val hasShell = backend.nativeDir != null
+            val gitLink = githubSync?.getLink(chat.workspaceUri)
             val topEntries = runCatching {
                 backend.listDir("", maxDepth = 2, maxEntries = 35).map { if (it.isDir) "${it.path}/" else it.path }
             }.getOrDefault(emptyList())
-            val executor = AgentToolExecutor(backend, checkpoints, chatId)
+            val executor = AgentToolExecutor(
+                backend = backend,
+                checkpoints = checkpoints,
+                chatId = chatId,
+                workspaceUri = chat.workspaceUri,
+                githubSync = githubSync,
+                githubToken = settingsStore.settings.value.githubToken,
+            )
             var usePromptFallback = false
 
             fun buildConversationSystem(promptFallback: Boolean): ChatMessageDto {
@@ -567,6 +577,8 @@ class ChatEngine(
                     topEntries = topEntries,
                     hasShell = hasShell,
                     promptFallbackMode = promptFallback,
+                    githubRepo = gitLink?.fullName.orEmpty(),
+                    githubBranch = gitLink?.branch.orEmpty(),
                 )
                 return ChatMessageDto("system", baseSys + agentAppendix)
             }
@@ -576,7 +588,7 @@ class ChatEngine(
                 addAll(baseContext.filter { it.role != "system" })
             }
 
-            val toolDefs = AgentTools.definitions(includeShell = hasShell)
+            val toolDefs = AgentTools.definitions(includeShell = hasShell, includeGitHub = gitLink != null)
 
             for (step in 1..maxSteps) {
                 currentStep = step

@@ -57,6 +57,7 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
 
     val workspaces: WorkspaceManager get() = c.workspaces
     val checkpoints: CheckpointStore get() = c.checkpoints
+    val github: com.kutu.chat.data.github.GitHubSyncManager get() = c.github
 
     /** null = henüz oluşturulmamış yeni sohbet (ilk mesajda oluşturulur). */
     val currentChatId = MutableStateFlow<Long?>(null)
@@ -67,6 +68,7 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     val pendingWorkspace = MutableStateFlow<WorkspaceRef?>(null)
     val pendingAutoApprove = MutableStateFlow(false)
     var workspaceError by mutableStateOf<String?>(null)
+    var cloningGitHub by mutableStateOf(false)
     var workspaceRefreshTick by mutableStateOf(0)
 
     var input by mutableStateOf("")
@@ -213,8 +215,26 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
             .onFailure { workspaceError = it.message ?: "Proje oluşturulamadı." }
     }
 
+    fun cloneFromGitHub(owner: String, repo: String, branch: String, onDone: (String) -> Unit) {
+        if (cloningGitHub) return
+        cloningGitHub = true
+        workspaceError = null
+        viewModelScope.launch {
+            runCatching {
+                c.github.cloneToInternal(owner, repo, branch, c.settings.settings.value.githubToken, c.workspaces)
+            }.onSuccess { (wsRef, pullRes) ->
+                attachWorkspace(wsRef)
+                onDone("Klonlandı ($owner/$repo @ $branch): ${pullRes.updatedFiles.size} dosya.")
+            }.onFailure { e ->
+                workspaceError = e.message ?: "GitHub deposu klonlanamadı."
+            }
+            cloningGitHub = false
+        }
+    }
+
     fun deleteInternalWorkspace(ref: WorkspaceRef) {
         c.workspaces.deleteInternalWorkspace(ref.uri)
+        c.github.unlink(ref.uri)
         workspaceRefreshTick++
     }
 
@@ -497,6 +517,26 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
 
     var backupBusy by mutableStateOf(false)
     var backupStatus by mutableStateOf<String?>(null)
+
+    var githubTesting by mutableStateOf(false)
+    var githubStatus by mutableStateOf<String?>(null)
+
+    fun testGitHubConnection(token: String) {
+        if (githubTesting) return
+        githubTesting = true
+        githubStatus = null
+        viewModelScope.launch {
+            runCatching { c.github.api.getUser(token) }
+                .onSuccess { user ->
+                    c.settings.update { it.copy(githubToken = token, githubUser = user.login) }
+                    githubStatus = "Bağlantı başarılı: @${user.login}"
+                }
+                .onFailure { e ->
+                    githubStatus = "Hata: ${e.message ?: e.javaClass.simpleName}"
+                }
+            githubTesting = false
+        }
+    }
 
     fun exportBackup(uri: Uri) = runBackup("Yedek alındı.") {
         val out = c.app.contentResolver.openOutputStream(uri) ?: throw BackupException("Dosya yazılamadı.")

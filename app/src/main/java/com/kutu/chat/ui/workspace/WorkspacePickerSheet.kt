@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -42,18 +44,24 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.kutu.chat.data.github.GitHubApi
+import com.kutu.chat.data.github.GitHubRepo
+import com.kutu.chat.data.github.GitHubSyncManager
 import com.kutu.chat.data.workspace.ProjectTemplate
 import com.kutu.chat.data.workspace.WorkspaceKind
 import com.kutu.chat.data.workspace.WorkspaceRef
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -63,8 +71,12 @@ fun WorkspacePickerSheet(
     recentWorkspaces: List<WorkspaceRef>,
     hasAllFilesAccess: Boolean,
     error: String?,
+    githubToken: String = "",
+    githubSync: GitHubSyncManager? = null,
+    cloningGitHub: Boolean = false,
     onSelectWorkspace: (WorkspaceRef) -> Unit,
     onCreateInternal: (String, ProjectTemplate) -> Unit,
+    onCloneGitHub: (owner: String, repo: String, branch: String) -> Unit = { _, _, _ -> },
     onDeleteInternal: (WorkspaceRef) -> Unit,
     onPickSafFolder: () -> Unit,
     onOpenDirectPath: (String) -> Unit,
@@ -73,14 +85,26 @@ fun WorkspacePickerSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
     var showCreate by remember { mutableStateOf(false) }
+    var showClone by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var template by remember { mutableStateOf(ProjectTemplate.KOTLIN) }
+    var cloneRepoInput by remember { mutableStateOf("") }
+    var cloneBranchInput by remember { mutableStateOf("main") }
+    var cloneError by remember { mutableStateOf<String?>(null) }
+    var userRepos by remember { mutableStateOf<List<GitHubRepo>>(emptyList()) }
     var showDirectInput by remember { mutableStateOf(false) }
     var directPath by remember {
         mutableStateOf(
             runCatching { Environment.getExternalStorageDirectory().absolutePath + "/Documents" }.getOrDefault("/storage/emulated/0/Documents"),
         )
+    }
+
+    LaunchedEffect(showClone, githubToken) {
+        if (showClone && githubToken.isNotBlank() && githubSync != null && userRepos.isEmpty()) {
+            runCatching { githubSync.api.listRepos(githubToken) }.onSuccess { userRepos = it }
+        }
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -110,10 +134,11 @@ fun WorkspacePickerSheet(
                 }
             }
 
-            if (!error.isNullOrBlank()) {
+            val visibleError = cloneError ?: error
+            if (!visibleError.isNullOrBlank()) {
                 Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium) {
                     Text(
-                        error,
+                        visibleError,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
@@ -121,10 +146,10 @@ fun WorkspacePickerSheet(
                 }
             }
 
-            // Hızlı aksiyonlar: Yeni proje / Android Klasör Seçici (SAF) / Doğrudan yol
+            // Hızlı aksiyonlar: Yeni proje / GitHub'dan klonla / Android Klasör Seçici (SAF)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(
-                    onClick = { showCreate = !showCreate; showDirectInput = false },
+                    onClick = { showCreate = !showCreate; showClone = false; showDirectInput = false },
                     modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.Default.Add, null, modifier = Modifier.size(18.dp))
@@ -138,6 +163,83 @@ fun WorkspacePickerSheet(
                     Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Klasör seç (SAF)")
+                }
+            }
+
+            FilledTonalButton(
+                onClick = { showClone = !showClone; showCreate = false; showDirectInput = false },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("GitHub'dan klonla (Pull / Push destekli)")
+            }
+
+            if (showClone) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("GitHub deposunu telefona klonla", style = MaterialTheme.typography.titleSmall)
+                        OutlinedTextField(
+                            value = cloneRepoInput,
+                            onValueChange = { cloneRepoInput = it; cloneError = null },
+                            label = { Text("Depo (sahip/depo veya URL)") },
+                            placeholder = { Text("AdemAkkush/Kutu") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = cloneBranchInput,
+                            onValueChange = { cloneBranchInput = it },
+                            label = { Text("Dal (branch)") },
+                            placeholder = { Text("main veya ccr-…") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (userRepos.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                userRepos.take(10).forEach { r ->
+                                    FilterChip(
+                                        selected = cloneRepoInput == r.fullName,
+                                        onClick = {
+                                            cloneRepoInput = r.fullName
+                                            cloneBranchInput = r.defaultBranch
+                                            cloneError = null
+                                        },
+                                        label = { Text(r.name + if (r.private) " 🔒" else "") },
+                                    )
+                                }
+                            }
+                        }
+                        if (cloningGitHub) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text("Depo indiriliyor…", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { showClone = false }) { Text("İptal") }
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                enabled = !cloningGitHub && cloneRepoInput.isNotBlank() && cloneBranchInput.isNotBlank(),
+                                onClick = {
+                                    val parsed = GitHubApi.parseOwnerRepo(cloneRepoInput)
+                                    if (parsed == null) {
+                                        cloneError = "Geçerli bir 'sahip/depo' formatı girin (örn. AdemAkkush/Kutu)."
+                                    } else {
+                                        cloneError = null
+                                        onCloneGitHub(parsed.first, parsed.second, cloneBranchInput.trim())
+                                    }
+                                },
+                            ) { Text("Klonla ve aç") }
+                        }
+                    }
                 }
             }
 

@@ -25,6 +25,9 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
@@ -340,5 +343,8 @@ private fun toolIcon(name: String): ImageVector = when (name) {
     AgentTools.DELETE_FILE -> Icons.Default.DeleteOutline
     AgentTools.MOVE_FILE -> Icons.AutoMirrored.Filled.DriveFileMove
     AgentTools.RUN_SHELL -> Icons.Default.Terminal
+    AgentTools.GITHUB_STATUS -> Icons.Default.CloudSync
+    AgentTools.GITHUB_PULL -> Icons.Default.CloudDownload
+    AgentTools.GITHUB_PUSH -> Icons.Default.CloudUpload
     else -> Icons.Default.Description
 }

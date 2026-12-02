@@ -203,6 +203,57 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
                     }) { Text("Tüm Dosyalara Erişim iznini aç") }
                 }
             }
+            SettingsCard("GitHub Bağlantısı", Icons.Default.Hub) {
+                var tokenInput by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
+                var showGhToken by remember { mutableStateOf(false) }
+                Text(
+                    "Telefondaki projeleri GitHub ile senkronize etmek (klonla, pull, dal değiştir ve push) için " +
+                        "Personal Access Token (repo / Contents izni) ekleyin. Token cihazda şifreli saklanır.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = {
+                        tokenInput = it
+                        vm.update { s -> s.copy(githubToken = it.trim()) }
+                    },
+                    label = { Text("GitHub Personal Access Token") },
+                    placeholder = { Text("ghp_… veya github_pat_…") },
+                    singleLine = true,
+                    visualTransformation = if (showGhToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showGhToken = !showGhToken }) {
+                            Icon(if (showGhToken) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        enabled = !vm.githubTesting && tokenInput.isNotBlank(),
+                        onClick = { vm.testGitHubConnection(tokenInput.trim()) },
+                    ) { Text(if (vm.githubTesting) "Sınanıyor…" else "Bağlantıyı sına") }
+                    TextButton(onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/tokens")))
+                        }
+                    }) { Text("Token oluştur") }
+                }
+                val ghStatus = vm.githubStatus
+                when {
+                    !ghStatus.isNullOrBlank() -> Text(
+                        ghStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ghStatus.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                    settings.githubUser.isNotBlank() && settings.githubToken.isNotBlank() -> Text(
+                        "Bağlı hesap: @${settings.githubUser}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
             SettingsCard("Hafıza", Icons.Default.Psychology) {
                 ToggleRow("Hafızayı sohbetlerde kullan", settings.memoryEnabled) { v -> vm.update { it.copy(memoryEnabled = v) } }
                 ToggleRow("Sohbetlerden otomatik öğren", settings.autoMemory, enabled = settings.memoryEnabled) { v -> vm.update { it.copy(autoMemory = v) } }

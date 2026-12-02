@@ -3,6 +3,7 @@ package com.kutu.chat.domain.agent
 import com.kutu.chat.data.api.NvidiaApi
 import com.kutu.chat.data.api.ToolDefinition
 import com.kutu.chat.data.api.ToolFunctionDef
+import com.kutu.chat.data.github.GitHubSyncManager
 import com.kutu.chat.data.workspace.CheckpointStore
 import com.kutu.chat.data.workspace.WorkspaceBackend
 import com.kutu.chat.data.workspace.WorkspaceSecurityException
@@ -43,9 +44,9 @@ data class ToolExecutionResult(
 )
 
 /**
- * Kodlama ajanının telefondaki dosya ve shell araçları:
- * - Okuma/arama (otomatik): `list_dir`, `read_file`, `search_files`, `find_files`
- * - Değişiklik/komut (onaylı veya otonom): `write_file`, `edit_file`, `delete_file`, `move_file`, `run_shell`
+ * Kodlama ajanının telefondaki dosya, shell ve GitHub araçları:
+ * - Okuma/arama (otomatik): `list_dir`, `read_file`, `search_files`, `find_files`, `github_status`
+ * - Değişiklik/komut (onaylı veya otonom): `write_file`, `edit_file`, `delete_file`, `move_file`, `run_shell`, `github_pull`, `github_push`
  */
 object AgentTools {
     const val LIST_DIR = "list_dir"
@@ -57,8 +58,11 @@ object AgentTools {
     const val DELETE_FILE = "delete_file"
     const val MOVE_FILE = "move_file"
     const val RUN_SHELL = "run_shell"
+    const val GITHUB_STATUS = "github_status"
+    const val GITHUB_PULL = "github_pull"
+    const val GITHUB_PUSH = "github_push"
 
-    val MUTATING_TOOLS = setOf(WRITE_FILE, EDIT_FILE, DELETE_FILE, MOVE_FILE, RUN_SHELL)
+    val MUTATING_TOOLS = setOf(WRITE_FILE, EDIT_FILE, DELETE_FILE, MOVE_FILE, RUN_SHELL, GITHUB_PULL, GITHUB_PUSH)
 
     fun isMutating(name: String): Boolean = name in MUTATING_TOOLS
 
@@ -72,6 +76,9 @@ object AgentTools {
         DELETE_FILE -> "Dosya sil"
         MOVE_FILE -> "Dosya taşı"
         RUN_SHELL -> "Komut çalıştır"
+        GITHUB_STATUS -> "GitHub durumu"
+        GITHUB_PULL -> "GitHub'dan çek (Pull)"
+        GITHUB_PUSH -> "GitHub'a gönder (Push)"
         else -> name
     }
 
@@ -88,7 +95,7 @@ object AgentTools {
         }
     }
 
-    fun definitions(includeShell: Boolean = true): List<ToolDefinition> = buildList {
+    fun definitions(includeShell: Boolean = true, includeGitHub: Boolean = false): List<ToolDefinition> = buildList {
         add(
             ToolDefinition(
                 function = ToolFunctionDef(
@@ -230,6 +237,45 @@ object AgentTools {
                 ),
             )
         }
+        if (includeGitHub) {
+            add(
+                ToolDefinition(
+                    function = ToolFunctionDef(
+                        name = GITHUB_STATUS,
+                        description = "Bağlı GitHub deposundaki yerel eklenen, değiştirilen ve silinen dosyaları listeler.",
+                        parameters = schema(required = emptyList(), props = emptyMap()),
+                    ),
+                ),
+            )
+            add(
+                ToolDefinition(
+                    function = ToolFunctionDef(
+                        name = GITHUB_PULL,
+                        description = "Bağlı GitHub deposunun aktif dalındaki son güncellemeleri telefona çeker.",
+                        parameters = schema(
+                            required = emptyList(),
+                            props = mapOf(
+                                "force" to prop("boolean", "true ise yerel çakışmaların üzerine yazar (varsayılan: false)."),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            add(
+                ToolDefinition(
+                    function = ToolFunctionDef(
+                        name = GITHUB_PUSH,
+                        description = "Yerel değişiklikleri tek bir commit olarak bağlı GitHub dalına gönderir (push).",
+                        parameters = schema(
+                            required = listOf("commit_message"),
+                            props = mapOf(
+                                "commit_message" to prop("string", "Commit mesajı (kısa ve açıklayıcı)."),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
     }
 }
 
@@ -237,6 +283,9 @@ class AgentToolExecutor(
     private val backend: WorkspaceBackend,
     private val checkpoints: CheckpointStore?,
     private val chatId: Long,
+    private val workspaceUri: String = "",
+    private val githubSync: GitHubSyncManager? = null,
+    private val githubToken: String = "",
 ) {
     private fun JsonObject.str(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
     private fun JsonObject.int(key: String, default: Int): Int = (this[key] as? JsonPrimitive)?.intOrNull ?: default
@@ -365,6 +414,61 @@ class AgentToolExecutor(
                         summary = cmd.take(80), detail = "$ $cmd", mutating = true, preError = preErr,
                     )
                 }
+                AgentTools.GITHUB_STATUS -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val preErr = if (link == null) "Bu çalışma alanı bir GitHub deposuna bağlı değil." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = link?.let { "${it.fullName} (${it.branch})" } ?: "GitHub",
+                        detail = "Yerel değişiklikler taranacak", mutating = false, preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_PULL -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val force = args.bool("force", false)
+                    val preErr = if (link == null) "Bu çalışma alanı bir GitHub deposuna bağlı değil." else null
+                    val label = link?.let { "${it.fullName} (${it.branch})" } ?: "GitHub"
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = if (force) "$label [zorla]" else label,
+                        detail = "GitHub'dan güncellemeler çekilecek: $label" + if (force) " (yerel çakışmaların üzerine yazılır)" else "",
+                        mutating = true, preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_PUSH -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val msg = args.str("commit_message").trim().ifBlank { "Kutu üzerinden güncelleme" }
+                    val preErr = when {
+                        link == null -> "Bu çalışma alanı bir GitHub deposuna bağlı değil."
+                        githubToken.isBlank() -> "Push için Ayarlar'dan GitHub token eklenmelidir."
+                        else -> null
+                    }
+                    val previewDetail = if (preErr == null && link != null) {
+                        val st = runCatching { githubSync!!.status(workspaceUri, backend) }.getOrNull()
+                        if (st != null && st.isClean) {
+                            return PreparedToolCall(
+                                toolCallId, name, args, rawArgs, "${link.fullName} (${link.branch})",
+                                msg, mutating = true, preError = "Gönderilecek yerel değişiklik yok.",
+                            )
+                        }
+                        val changes = st?.let {
+                            buildString {
+                                append("Depo: ${link.fullName} · Dal: ${link.branch}\n")
+                                append("Commit: $msg\n")
+                                if (it.added.isNotEmpty()) append("+ Eklenen (${it.added.size}): ${it.added.take(10).joinToString()}\n")
+                                if (it.modified.isNotEmpty()) append("~ Değişen (${it.modified.size}): ${it.modified.take(10).joinToString()}\n")
+                                if (it.deleted.isNotEmpty()) append("- Silinen (${it.deleted.size}): ${it.deleted.take(10).joinToString()}\n")
+                            }.trimEnd()
+                        } ?: "Depo: ${link.fullName} (${link.branch})\nCommit: $msg"
+                        changes
+                    } else msg
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "${link?.branch.orEmpty()}: ${msg.take(60)}",
+                        detail = previewDetail,
+                        mutating = true, preError = preErr,
+                    )
+                }
                 else -> PreparedToolCall(
                     toolCallId, name, args, rawArgs, name, name, mutating = false,
                     preError = "Bilinmeyen araç: $name",
@@ -394,6 +498,9 @@ class AgentToolExecutor(
                 AgentTools.DELETE_FILE -> execDeleteFile(p)
                 AgentTools.MOVE_FILE -> execMoveFile(p)
                 AgentTools.RUN_SHELL -> execRunShell(p.args)
+                AgentTools.GITHUB_STATUS -> execGitHubStatus()
+                AgentTools.GITHUB_PULL -> execGitHubPull(p.args)
+                AgentTools.GITHUB_PUSH -> execGitHubPush(p.args)
                 else -> ToolExecutionResult(false, "Bilinmeyen araç: ${p.name}", "Bilinmeyen araç: ${p.name}")
             }
         } catch (e: Exception) {
@@ -538,6 +645,44 @@ class AgentToolExecutor(
         return ToolExecutionResult(ok = res.exitCode == 0 && !res.timedOut, modelOutput = full, displayOutput = full)
     }
 
+    private suspend fun execGitHubStatus(): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub senkronizasyonu etkin değil.", "GitHub etkin değil.")
+        val st = sync.status(workspaceUri, backend)
+        val out = buildString {
+            append("Depo: ${st.link.fullName} · Dal: ${st.link.branch}")
+            if (st.link.shortSha.isNotBlank()) append(" @ ${st.link.shortSha}")
+            append('\n')
+            if (st.isClean) {
+                append("Çalışma alanı temiz (yerel değişiklik yok).")
+            } else {
+                if (st.added.isNotEmpty()) append("Eklenen (${st.added.size}):\n").append(st.added.joinToString("\n") { "  + $it" }).append('\n')
+                if (st.modified.isNotEmpty()) append("Değişen (${st.modified.size}):\n").append(st.modified.joinToString("\n") { "  ~ $it" }).append('\n')
+                if (st.deleted.isNotEmpty()) append("Silinen (${st.deleted.size}):\n").append(st.deleted.joinToString("\n") { "  - $it" }).append('\n')
+            }
+        }.trimEnd()
+        return ToolExecutionResult(true, out, out)
+    }
+
+    private suspend fun execGitHubPull(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub senkronizasyonu etkin değil.", "GitHub etkin değil.")
+        val force = args.bool("force", false)
+        val res = sync.pull(workspaceUri, backend, githubToken, chatId = chatId, checkpoints = checkpoints, force = force)
+        val ok = res.conflicts.isEmpty()
+        val detail = buildString {
+            append(res.summary)
+            if (res.updatedFiles.isNotEmpty()) append("\nÇekilen: ").append(res.updatedFiles.take(20).joinToString())
+            if (res.deletedFiles.isNotEmpty()) append("\nSilinen: ").append(res.deletedFiles.take(20).joinToString())
+        }
+        return ToolExecutionResult(ok = ok, modelOutput = detail, displayOutput = detail)
+    }
+
+    private suspend fun execGitHubPush(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub senkronizasyonu etkin değil.", "GitHub etkin değil.")
+        val msg = args.str("commit_message").trim().ifBlank { "Kutu üzerinden güncelleme" }
+        val res = sync.push(workspaceUri, backend, githubToken, msg)
+        return ToolExecutionResult(true, res.summary, res.summary)
+    }
+
     companion object {
         private const val MAX_TOOL_MODEL_CHARS = 24_000
 
@@ -582,11 +727,16 @@ object AgentSystemPrompt {
         topEntries: List<String>,
         hasShell: Boolean,
         promptFallbackMode: Boolean = false,
+        githubRepo: String = "",
+        githubBranch: String = "",
     ): String = buildString {
         append("\n\n## Kodlama Ajanı Çalışma Alanı (Android)\n")
         append("Kullanıcının telefonundaki **$workspaceName** projesine doğrudan bağlı bir kodlama ajanısın.\n")
         append("- Kök yol: `$rootPath`\n")
         append("- Kabuk (run_shell): ").append(if (hasShell) "Etkin (/system/bin/sh, çalışma dizini proje kökü)" else "Devre dışı (SAF klasörü — yalnızca dosya araçları etkin)").append('\n')
+        if (githubRepo.isNotBlank()) {
+            append("- Bağlı GitHub deposu: `$githubRepo` (dal: `$githubBranch`). `github_status`, `github_pull` ve `github_push` araçlarıyla güncellemeleri çekip push yapabilirsin.\n")
+        }
         if (topEntries.isNotEmpty()) {
             append("- Proje özeti:\n")
             topEntries.take(30).forEach { append("  - ").append(it).append('\n') }
@@ -603,6 +753,7 @@ object AgentSystemPrompt {
             append("<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"src/Main.kt\"}}</tool_call>\n")
             append("Kullanılabilir araçlar: list_dir(path,depth), read_file(path,start_line,end_line), search_files(query,path,is_regex,glob), find_files(pattern,path), write_file(path,content), edit_file(path,old_text,new_text,replace_all), delete_file(path), move_file(from_path,to_path)")
             if (hasShell) append(", run_shell(command,timeout_sec)")
+            if (githubRepo.isNotBlank()) append(", github_status(), github_pull(force), github_push(commit_message)")
             append(".\nBir araç çağırdığında sonucu bekle; sonucu aldıktan sonra devam et.\n")
         }
     }
