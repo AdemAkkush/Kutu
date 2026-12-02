@@ -70,6 +70,23 @@ data class PendingQuestion(
     val allowCustom: Boolean = true,
 )
 
+/** Modelin `todo_write` aracıyla yönettiği canlı görev planı maddesi. */
+@Serializable
+data class TodoItem(
+    val id: String = "",
+    val content: String,
+    /** "pending", "in_progress" veya "completed". */
+    val status: String = "pending",
+)
+
+/** Modelin `preview_web` aracıyla açtığı canlı HTML / localhost önizleme yükü. */
+@Serializable
+data class WebPreviewData(
+    val title: String = "Önizleme",
+    val url: String = "",
+    val html: String = "",
+)
+
 /**
  * Yerel/eski ya da OpenAI `tools` parametresini desteklemeyen modeller için yedek metin protokolü:
  * Model `<tool_call>{"name":"read_file","arguments":{"path":"Main.kt"}}</tool_call>` blokları üretir.

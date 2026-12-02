@@ -165,6 +165,33 @@ data class GitHubPullRequest(
     val title: String,
     @SerialName("html_url") val htmlUrl: String = "",
     val state: String = "open",
+    val body: String? = null,
+)
+
+@Serializable
+data class GitHubPrFile(
+    val filename: String,
+    val status: String = "",
+    val additions: Int = 0,
+    val deletions: Int = 0,
+    val patch: String? = null,
+)
+
+@Serializable
+data class GitHubRelease(
+    @SerialName("tag_name") val tagName: String = "",
+    val name: String? = null,
+    @SerialName("html_url") val htmlUrl: String = "",
+    val body: String? = null,
+    val assets: List<GitHubReleaseAsset> = emptyList(),
+)
+
+@Serializable
+data class GitHubReleaseAsset(
+    val name: String,
+    val size: Long = 0L,
+    @SerialName("browser_download_url") val downloadUrl: String = "",
+    @SerialName("content_type") val contentType: String = "",
 )
 
 data class GitHubAuthInfo(
@@ -446,6 +473,36 @@ class GitHubApi(
         }.toString()
         val raw = executeString(req("/repos/$owner/$repo/pulls", token).post(payload.toRequestBody(JSON_MEDIA)).build())
         return NvidiaApi.JSON.decodeFromString(raw)
+    }
+
+    suspend fun listPullRequests(token: String, owner: String, repo: String, state: String = "open"): List<GitHubPullRequest> {
+        val safeState = if (state in setOf("open", "closed", "all")) state else "open"
+        val raw = executeString(req("/repos/$owner/$repo/pulls?state=$safeState&per_page=20", token).get().build())
+        return NvidiaApi.JSON.decodeFromString(raw)
+    }
+
+    suspend fun listPullRequestFiles(token: String, owner: String, repo: String, prNumber: Int): List<GitHubPrFile> {
+        val raw = executeString(req("/repos/$owner/$repo/pulls/$prNumber/files?per_page=40", token).get().build())
+        return NvidiaApi.JSON.decodeFromString(raw)
+    }
+
+    suspend fun getRelease(token: String, owner: String, repo: String, tag: String = ""): GitHubRelease {
+        val path = if (tag.isBlank() || tag.equals("latest", ignoreCase = true)) {
+            "/repos/$owner/$repo/releases/latest"
+        } else {
+            "/repos/$owner/$repo/releases/tags/${encodePath(tag)}"
+        }
+        return runCatching {
+            NvidiaApi.JSON.decodeFromString<GitHubRelease>(executeString(req(path, token).get().build()))
+        }.getOrElse {
+            // Eğer "latest" (yayınlanmamış/prerelease nedeniyle) 404 dönerse tüm sürümlerden ilkini al
+            if (tag.isBlank() || tag.equals("latest", ignoreCase = true)) {
+                val list = NvidiaApi.JSON.decodeFromString<List<GitHubRelease>>(
+                    executeString(req("/repos/$owner/$repo/releases?per_page=5", token).get().build()),
+                )
+                list.firstOrNull() ?: throw GitHubException("Depoda GitHub Release bulunamadı.", 404)
+            } else throw it
+        }
     }
 
     private fun compactCiLog(raw: String, maxChars: Int): String {

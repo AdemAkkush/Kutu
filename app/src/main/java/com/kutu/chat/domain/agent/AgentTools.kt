@@ -7,6 +7,7 @@ import com.kutu.chat.data.github.GitHubSyncManager
 import com.kutu.chat.data.workspace.CheckpointStore
 import com.kutu.chat.data.workspace.WorkspaceBackend
 import com.kutu.chat.data.workspace.WorkspaceSecurityException
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -29,7 +30,7 @@ data class PreparedToolCall(
     val addedLines: Int = 0,
     val removedLines: Int = 0,
     val preError: String? = null,
-    /** edit_file / write_file için önizlemede hesaplanan hedef içerik. */
+    /** edit_file / write_file / multi_edit / project_memory için önizlemede hesaplanan hedef içerik. */
     val preparedContent: String? = null,
     /** ask_user aracı için kullanıcıya sunulacak etkileşimli soru kartı. */
     val pendingQuestion: PendingQuestion? = null,
@@ -46,10 +47,9 @@ data class ToolExecutionResult(
 )
 
 /**
- * Kodlama ajanının telefondaki dosya, shell ve GitHub araçları:
- * - Okuma/arama (otomatik): `list_dir`, `read_file`, `search_files`, `find_files`, `github_status`
- * - Etkileşimli soru: `ask_user`
- * - Değişiklik/komut (onaylı veya otonom): `write_file`, `edit_file`, `delete_file`, `move_file`, `run_shell`, `github_pull`, `github_push`
+ * Kodlama ajanının tüm araç tanımları ve çalıştırıcısı.
+ * Şema açıklamaları modellerin araç çağırma başarımını en üst düzeye çıkarmak için özlü İngilizce,
+ * kullanıcı arayüzü başlık ve mesajları ise Türkçe tutulur.
  */
 object AgentTools {
     const val LIST_DIR = "list_dir"
@@ -58,13 +58,22 @@ object AgentTools {
     const val FIND_FILES = "find_files"
     const val CODE_OUTLINE = "code_outline"
     const val WEB_FETCH = "web_fetch"
+    const val WEB_SEARCH = "web_search"
     const val ASK_USER = "ask_user"
+    const val TODO_WRITE = "todo_write"
+    const val PROJECT_MEMORY = "project_memory"
+    const val WORKSPACE_DIFF = "workspace_diff"
+    const val PREVIEW_WEB = "preview_web"
     const val WRITE_FILE = "write_file"
     const val EDIT_FILE = "edit_file"
+    const val MULTI_EDIT = "multi_edit"
     const val DELETE_FILE = "delete_file"
     const val MOVE_FILE = "move_file"
     const val RUN_SHELL = "run_shell"
     const val TERMUX_RUN = "termux_run"
+    const val TERMUX_BG_START = "termux_bg_start"
+    const val TERMUX_BG_LOGS = "termux_bg_logs"
+    const val TERMUX_BG_STOP = "termux_bg_stop"
     const val GITHUB_STATUS = "github_status"
     const val GITHUB_PULL = "github_pull"
     const val GITHUB_PUSH = "github_push"
@@ -73,10 +82,14 @@ object AgentTools {
     const val GITHUB_RUN_WORKFLOW = "github_run_workflow"
     const val GITHUB_ISSUES = "github_issues"
     const val GITHUB_CREATE_PR = "github_create_pr"
+    const val GITHUB_CREATE_BRANCH = "github_create_branch"
+    const val GITHUB_PR_DIFF = "github_pr_diff"
+    const val GITHUB_DOWNLOAD_RELEASE = "github_download_release"
 
     val MUTATING_TOOLS = setOf(
-        WRITE_FILE, EDIT_FILE, DELETE_FILE, MOVE_FILE, RUN_SHELL, TERMUX_RUN,
-        GITHUB_PULL, GITHUB_PUSH, GITHUB_RUN_WORKFLOW, GITHUB_CREATE_PR,
+        WRITE_FILE, EDIT_FILE, MULTI_EDIT, DELETE_FILE, MOVE_FILE,
+        RUN_SHELL, TERMUX_RUN, TERMUX_BG_START, TERMUX_BG_STOP,
+        GITHUB_PULL, GITHUB_PUSH, GITHUB_RUN_WORKFLOW, GITHUB_CREATE_PR, GITHUB_CREATE_BRANCH,
     )
 
     fun isMutating(name: String): Boolean = name in MUTATING_TOOLS
@@ -88,13 +101,22 @@ object AgentTools {
         FIND_FILES -> "Dosya bul"
         CODE_OUTLINE -> "Kod haritası"
         WEB_FETCH -> "Web dokümanı oku"
+        WEB_SEARCH -> "Web'de ara"
         ASK_USER -> "Kullanıcıya sor"
+        TODO_WRITE -> "Görev planı"
+        PROJECT_MEMORY -> "Proje kuralları (KUTU.md)"
+        WORKSPACE_DIFF -> "Proje değişiklik özeti"
+        PREVIEW_WEB -> "Web önizleme"
         WRITE_FILE -> "Dosya yaz"
         EDIT_FILE -> "Dosya düzenle"
+        MULTI_EDIT -> "Çoklu dosya düzenle"
         DELETE_FILE -> "Dosya sil"
         MOVE_FILE -> "Dosya taşı"
         RUN_SHELL -> "Komut çalıştır"
         TERMUX_RUN -> "Termux komutu"
+        TERMUX_BG_START -> "Arka plan sunucu başlat"
+        TERMUX_BG_LOGS -> "Sunucu günlüğü"
+        TERMUX_BG_STOP -> "Sunucu durdur"
         GITHUB_STATUS -> "GitHub durumu"
         GITHUB_PULL -> "GitHub'dan çek (Pull)"
         GITHUB_PUSH -> "GitHub'a gönder (Push)"
@@ -103,6 +125,9 @@ object AgentTools {
         GITHUB_RUN_WORKFLOW -> "GitHub Actions derleme başlat"
         GITHUB_ISSUES -> "GitHub Issue listesi"
         GITHUB_CREATE_PR -> "Pull Request oluştur"
+        GITHUB_CREATE_BRANCH -> "Yeni dal (branch) aç"
+        GITHUB_PR_DIFF -> "PR incele / farklar"
+        GITHUB_DOWNLOAD_RELEASE -> "GitHub Release / APK"
         else -> name
     }
 
@@ -115,6 +140,12 @@ object AgentTools {
         put("type", "array")
         put("items", buildJsonObject { put("type", itemType) })
         put("description", description)
+    }
+
+    private fun objectArrayProp(required: List<String>, props: Map<String, JsonObject>, description: String): JsonObject = buildJsonObject {
+        put("type", "array")
+        put("description", description)
+        put("items", schema(required, props))
     }
 
     private fun schema(required: List<String>, props: Map<String, JsonObject>): JsonObject = buildJsonObject {
@@ -130,326 +161,290 @@ object AgentTools {
         includeGitHub: Boolean = false,
         includeTermux: Boolean = false,
     ): List<ToolDefinition> = buildList {
-        add(
-            ToolDefinition(
-                function = ToolFunctionDef(
-                    name = LIST_DIR,
-                    description = "Proje içindeki bir klasörün dosya ve alt klasörlerini listeler.",
-                    parameters = schema(
-                        required = emptyList(),
-                        props = mapOf(
-                            "path" to prop("string", "Göreli klasör yolu (varsayılan: '.' proje kökü)."),
-                            "depth" to prop("integer", "Listeleme derinliği (1-4, varsayılan: 2)."),
-                        ),
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = LIST_DIR,
+            description = "List files and directories inside the workspace.",
+            parameters = schema(emptyList(), mapOf(
+                "path" to prop("string", "Relative directory path (default: '.')."),
+                "depth" to prop("integer", "Max traversal depth 1-4 (default: 2)."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = READ_FILE,
+            description = "Read a text file with line numbers.",
+            parameters = schema(listOf("path"), mapOf(
+                "path" to prop("string", "Relative file path."),
+                "start_line" to prop("integer", "1-based start line (default: 1)."),
+                "end_line" to prop("integer", "1-based inclusive end line (default: start_line + 249)."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = SEARCH_FILES,
+            description = "Search text or regex across project files (grep).",
+            parameters = schema(listOf("query"), mapOf(
+                "query" to prop("string", "Text or regex pattern to search."),
+                "path" to prop("string", "Optional subdirectory scope."),
+                "is_regex" to prop("boolean", "Treat query as regex (default: false)."),
+                "glob" to prop("string", "Optional filename filter, e.g. '*.kt'."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = FIND_FILES,
+            description = "Find files matching a glob pattern (e.g. '*Screen*.kt').",
+            parameters = schema(listOf("pattern"), mapOf(
+                "pattern" to prop("string", "Filename glob pattern."),
+                "path" to prop("string", "Optional subdirectory scope."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = CODE_OUTLINE,
+            description = "Extract class/interface/function signatures with line numbers across Kotlin, Java, Dart, Python, JS/TS, Go, Rust. Use before reading large files.",
+            parameters = schema(emptyList(), mapOf(
+                "path" to prop("string", "Relative file or directory path (default: '.')."),
+                "max_files" to prop("integer", "Max files to scan in directory mode (default: 30)."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = WRITE_FILE,
+            description = "Create a new file or completely overwrite a small file.",
+            parameters = schema(listOf("path", "content"), mapOf(
+                "path" to prop("string", "Relative target file path."),
+                "content" to prop("string", "Full file content."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = EDIT_FILE,
+            description = "Replace an exact snippet in an existing file. Preferred over write_file for targeted edits.",
+            parameters = schema(listOf("path", "old_text", "new_text"), mapOf(
+                "path" to prop("string", "Relative file path."),
+                "old_text" to prop("string", "Exact existing text to find (must be unique unless replace_all=true)."),
+                "new_text" to prop("string", "Replacement text."),
+                "replace_all" to prop("boolean", "Replace all occurrences (default: false)."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = MULTI_EDIT,
+            description = "Apply multiple exact text replacements atomically in one file in a single turn.",
+            parameters = schema(listOf("path", "edits"), mapOf(
+                "path" to prop("string", "Relative file path."),
+                "edits" to objectArrayProp(
+                    required = listOf("old_text", "new_text"),
+                    props = mapOf(
+                        "old_text" to prop("string", "Exact existing snippet."),
+                        "new_text" to prop("string", "Replacement snippet."),
                     ),
+                    description = "Ordered list of {old_text, new_text} edits to apply sequentially.",
                 ),
-            ),
-        )
-        add(
-            ToolDefinition(
-                function = ToolFunctionDef(
-                    name = READ_FILE,
-                    description = "Bir metin/kod dosyasını satır numaralarıyla okur. Büyük dosyalarda start_line ve end_line kullanın.",
-                    parameters = schema(
-                        required = listOf("path"),
-                        props = mapOf(
-                            "path" to prop("string", "Proje içindeki göreli dosya yolu."),
-                            "start_line" to prop("integer", "Başlangıç satırı (1 tabanlı, varsayılan: 1)."),
-                            "end_line" to prop("integer", "Bitiş satırı (dahil, varsayılan: 250)."),
-                        ),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = DELETE_FILE,
+            description = "Delete a file from the workspace.",
+            parameters = schema(listOf("path"), mapOf(
+                "path" to prop("string", "Relative path to delete."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = MOVE_FILE,
+            description = "Rename or move a file within the workspace.",
+            parameters = schema(listOf("from_path", "to_path"), mapOf(
+                "from_path" to prop("string", "Current relative path."),
+                "to_path" to prop("string", "New relative path."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = TODO_WRITE,
+            description = "Create or update the live task checklist shown in chat. Use for multi-step coding tasks to track progress cleanly.",
+            parameters = schema(listOf("todos"), mapOf(
+                "todos" to objectArrayProp(
+                    required = listOf("content", "status"),
+                    props = mapOf(
+                        "id" to prop("string", "Short step id (e.g. '1')."),
+                        "content" to prop("string", "Concise step description."),
+                        "status" to prop("string", "One of: 'pending', 'in_progress', 'completed'."),
                     ),
+                    description = "Full updated checklist of task items.",
                 ),
-            ),
-        )
-        add(
-            ToolDefinition(
-                function = ToolFunctionDef(
-                    name = SEARCH_FILES,
-                    description = "Projedeki dosyalarda metin veya regex arar (grep benzeri).",
-                    parameters = schema(
-                        required = listOf("query"),
-                        props = mapOf(
-                            "query" to prop("string", "Aranacak metin veya düzenli ifade."),
-                            "path" to prop("string", "Aramayı sınırlamak için göreli alt klasör (isteğe bağlı)."),
-                            "is_regex" to prop("boolean", "true ise query regex olarak işlenir (varsayılan: false)."),
-                            "glob" to prop("string", "Dosya adı filtresi, örn. '*.kt' veya '*.py' (isteğe bağlı)."),
-                        ),
-                    ),
-                ),
-            ),
-        )
-        add(
-            ToolDefinition(
-                function = ToolFunctionDef(
-                    name = FIND_FILES,
-                    description = "Dosya adına göre glob deseniyle dosya arar (örn. '*.kt', '*Test*').",
-                    parameters = schema(
-                        required = listOf("pattern"),
-                        props = mapOf(
-                            "pattern" to prop("string", "Glob deseni (örn. '*.kt', 'README*', '*ViewModel*')."),
-                            "path" to prop("string", "Arama başlangıç klasörü (varsayılan: '.')."),
-                        ),
-                    ),
-                ),
-            ),
-        )
-        add(
-            ToolDefinition(
-                function = ToolFunctionDef(
-                    name = WRITE_FILE,
-                    description = "Yeni dosya oluşturur veya mevcut dosyanın tamamını yazar (gerekli üst klasörleri otomatik açar).",
-                    parameters = schema(
-                        required = listOf("path", "content"),
-                        props = mapOf(
-                            "path" to prop("string", "Göreli dosya yolu."),
-                            "content" to prop("string", "Dosyaya yazılacak tam UTF-8 metin içeriği."),
-                        ),
-                    ),
-                ),
-            ),
-        )
-        add(
-            ToolDefinition(
-                function = ToolFunctionDef(
-                    name = EDIT_FILE,
-                    description = "Mevcut bir dosyada hedefli arama-değiştirme yapar. Küçük/orta değişikliklerde write_file yerine bunu tercih edin.",
-                    parameters = schema(
-                        required = listOf("path", "old_text", "new_text"),
-                        props = mapOf(
-                            "path" to prop("string", "Düzenlenecek göreli dosya yolu."),
-                            "old_text" to prop("string", "Dosyada birebir eşleşmesi gereken eski metin bloğu."),
-                            "new_text" to prop("string", "Yerine yazılacak yeni metin bloğu."),
-                            "replace_all" to prop("boolean", "true ise tüm eşleşmeleri değiştirir; false ise tek benzersiz eşleşme bekler (varsayılan: false)."),
-                        ),
-                    ),
-                ),
-            ),
-        )
-        add(
-            ToolDefinition(
-                function = ToolFunctionDef(
-                    name = DELETE_FILE,
-                    description = "Proje içindeki bir dosyayı veya alt klasörü siler.",
-                    parameters = schema(
-                        required = listOf("path"),
-                        props = mapOf(
-                            "path" to prop("string", "Silinecek göreli yol."),
-                        ),
-                    ),
-                ),
-            ),
-        )
-        add(
-            ToolDefinition(
-                function = ToolFunctionDef(
-                    name = MOVE_FILE,
-                    description = "Bir dosyayı yeniden adlandırır veya başka bir klasöre taşır.",
-                    parameters = schema(
-                        required = listOf("from_path", "to_path"),
-                        props = mapOf(
-                            "from_path" to prop("string", "Mevcut göreli yol."),
-                            "to_path" to prop("string", "Yeni göreli yol."),
-                        ),
-                    ),
-                ),
-            ),
-        )
-        add(
-            ToolDefinition(
-                function = ToolFunctionDef(
-                    name = CODE_OUTLINE,
-                    description = "Bir dosya veya klasördeki sınıf, arayüz ve fonksiyon imzalarını satır numaralarıyla çıkarır (Kotlin, Java, Dart, Python, JS/TS, Go, Rust).",
-                    parameters = schema(
-                        required = emptyList(),
-                        props = mapOf(
-                            "path" to prop("string", "Dosya veya alt klasör göreli yolu (varsayılan: '.' proje kökü)."),
-                            "max_files" to prop("integer", "Klasör taranırken en fazla kaç dosya incelensin (varsayılan: 30)."),
-                        ),
-                    ),
-                ),
-            ),
-        )
-        add(
-            ToolDefinition(
-                function = ToolFunctionDef(
-                    name = WEB_FETCH,
-                    description = "İnternetten dokümantasyon, API sayfası veya raw metin dosyası okur (yalnızca herkese açık http/https adresleri).",
-                    parameters = schema(
-                        required = listOf("url"),
-                        props = mapOf(
-                            "url" to prop("string", "Okunacak https:// URL adresi."),
-                            "max_chars" to prop("integer", "En fazla karakter sayısı (varsayılan: 12000)."),
-                        ),
-                    ),
-                ),
-            ),
-        )
-        add(
-            ToolDefinition(
-                function = ToolFunctionDef(
-                    name = ASK_USER,
-                    description = "Kullanıcıya çoktan seçmeli (anket tarzı) veya serbest yanıtlı bir soru sorar ve seçimini bekler. Belirsiz gereksinimleri, tasarım tercihlerini veya sonraki adımı netleştirmek için kullanın.",
-                    parameters = schema(
-                        required = listOf("question", "options"),
-                        props = mapOf(
-                            "question" to prop("string", "Kullanıcıya sorulacak net ve kısa soru."),
-                            "options" to arrayProp("string", "2 ile 6 arasında kısa seçenek listesi."),
-                            "allow_multiple" to prop("boolean", "true ise kullanıcı birden fazla seçenek işaretleyebilir (varsayılan: false)."),
-                            "allow_custom" to prop("boolean", "true ise kullanıcı seçenekler dışında kendi yanıtını da yazabilir (varsayılan: true)."),
-                        ),
-                    ),
-                ),
-            ),
-        )
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = WORKSPACE_DIFF,
+            description = "Inspect summary of all modified/added/deleted files in the workspace and recent undo checkpoints.",
+            parameters = schema(emptyList(), emptyMap()),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = PROJECT_MEMORY,
+            description = "Read or update persistent project rules & build notes stored in KUTU.md at project root.",
+            parameters = schema(listOf("action"), mapOf(
+                "action" to prop("string", "One of: 'read', 'write', 'append'."),
+                "content" to prop("string", "Markdown notes to write or append (required for write/append)."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = WEB_SEARCH,
+            description = "Search the public web or GitHub repositories for docs, library versions, and error solutions (no API key needed).",
+            parameters = schema(listOf("query"), mapOf(
+                "query" to prop("string", "Search query."),
+                "source" to prop("string", "'web' (default) or 'github'."),
+                "max_results" to prop("integer", "Max results 1-10 (default: 6)."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = WEB_FETCH,
+            description = "Fetch readable text/markdown/JSON from a public http/https URL.",
+            parameters = schema(listOf("url"), mapOf(
+                "url" to prop("string", "Public https:// URL."),
+                "max_chars" to prop("integer", "Max output characters (default: 12000)."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = PREVIEW_WEB,
+            description = "Show an interactive in-app WebView preview card for an HTML page, workspace HTML file, or local dev server URL (e.g. http://127.0.0.1:8000).",
+            parameters = schema(listOf("title"), mapOf(
+                "title" to prop("string", "Short preview title."),
+                "url" to prop("string", "Optional http://127.0.0.1:<port> or https:// URL to load."),
+                "html" to prop("string", "Optional self-contained HTML string to render directly."),
+                "file_path" to prop("string", "Optional relative workspace HTML file path (e.g. 'index.html')."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = ASK_USER,
+            description = "Ask the user an interactive multiple-choice or free-text question and wait for their selection. Use when requirements or design choices are ambiguous.",
+            parameters = schema(listOf("question", "options"), mapOf(
+                "question" to prop("string", "Clear, concise question in the user's language."),
+                "options" to arrayProp("string", "2 to 6 concise selectable options."),
+                "allow_multiple" to prop("boolean", "Allow selecting multiple options (default: false)."),
+                "allow_custom" to prop("boolean", "Allow custom free-text input (default: true)."),
+            )),
+        )))
         if (includeShell) {
-            add(
-                ToolDefinition(
-                    function = ToolFunctionDef(
-                        name = RUN_SHELL,
-                        description = "Android cihazda proje kök dizininde /system/bin/sh komutu çalıştırır (ls, grep, sed, diff, sh vb.).",
-                        parameters = schema(
-                            required = listOf("command"),
-                            props = mapOf(
-                                "command" to prop("string", "Çalıştırılacak kabuk komutu."),
-                                "timeout_sec" to prop("integer", "Zaman aşımı saniyesi (1-60, varsayılan: 20)."),
-                            ),
-                        ),
-                    ),
-                ),
-            )
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = RUN_SHELL,
+                description = "Run a lightweight Android /system/bin/sh command in the workspace root (ls, grep, sed, diff, etc.).",
+                parameters = schema(listOf("command"), mapOf(
+                    "command" to prop("string", "Shell command to run."),
+                    "timeout_sec" to prop("integer", "Timeout in seconds 1-60 (default: 20)."),
+                )),
+            )))
         }
         if (includeTermux) {
-            add(
-                ToolDefinition(
-                    function = ToolFunctionDef(
-                        name = TERMUX_RUN,
-                        description = "Telefondaki Termux yerel Linux ortamında derleme/test/paket kurulumu komutu çalıştırır (java, gradle, python, pip, node, npm, git, pkg install -y, sdkmanager, aapt2 vb.). Köprü kapalıysa Kutu otomatik uyandırır.",
-                        parameters = schema(
-                            required = listOf("command"),
-                            props = mapOf(
-                                "command" to prop("string", "Termux içinde çalıştırılacak kabuk komutu (örn. './gradlew test', 'pkg install -y nodejs', 'pip install pytest', 'npm test')."),
-                                "cwd" to prop("string", "İsteğe bağlı çalışma dizini (boş bırakılırsa proje yolu veya Termux ev dizini kullanılır)."),
-                                "timeout_sec" to prop("integer", "Zaman aşımı saniyesi (5-600, varsayılan: 180; paket kurulumu/derleme için 300-600 verilebilir)."),
-                            ),
-                        ),
-                    ),
-                ),
-            )
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = TERMUX_RUN,
+                description = "Run build, test, or package-install commands in local Termux Linux (java, gradle, python, pip, node, npm, git, pkg install -y, sdkmanager, aapt2). Auto-wakes Termux if stopped.",
+                parameters = schema(listOf("command"), mapOf(
+                    "command" to prop("string", "Command to execute in Termux."),
+                    "cwd" to prop("string", "Optional working directory."),
+                    "timeout_sec" to prop("integer", "Timeout 5-600s (default: 180; use 300-600 for builds/pkg installs)."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = TERMUX_BG_START,
+                description = "Start a long-running background server in Termux (e.g. 'npm run dev', 'python -m http.server 8000'). Pair with preview_web to show it live.",
+                parameters = schema(listOf("name", "command"), mapOf(
+                    "name" to prop("string", "Short server id (e.g. 'dev', 'api')."),
+                    "command" to prop("string", "Server start command."),
+                    "cwd" to prop("string", "Optional working directory."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = TERMUX_BG_LOGS,
+                description = "Read recent logs of a background Termux server (or list all running servers if name is omitted).",
+                parameters = schema(emptyList(), mapOf(
+                    "name" to prop("string", "Server id (leave empty to list all background servers)."),
+                    "tail_lines" to prop("integer", "Trailing log lines 10-400 (default: 80)."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = TERMUX_BG_STOP,
+                description = "Stop a running background Termux server by name.",
+                parameters = schema(listOf("name"), mapOf(
+                    "name" to prop("string", "Server id to stop."),
+                )),
+            )))
         }
         if (includeGitHub) {
-            add(
-                ToolDefinition(
-                    function = ToolFunctionDef(
-                        name = GITHUB_STATUS,
-                        description = "Bağlı GitHub deposundaki yerel eklenen, değiştirilen ve silinen dosyaları listeler.",
-                        parameters = schema(required = emptyList(), props = emptyMap()),
-                    ),
-                ),
-            )
-            add(
-                ToolDefinition(
-                    function = ToolFunctionDef(
-                        name = GITHUB_PULL,
-                        description = "Bağlı GitHub deposunun aktif dalındaki son güncellemeleri telefona çeker.",
-                        parameters = schema(
-                            required = emptyList(),
-                            props = mapOf(
-                                "force" to prop("boolean", "true ise yerel çakışmaların üzerine yazar (varsayılan: false)."),
-                            ),
-                        ),
-                    ),
-                ),
-            )
-            add(
-                ToolDefinition(
-                    function = ToolFunctionDef(
-                        name = GITHUB_PUSH,
-                        description = "Yerel değişiklikleri tek bir commit olarak bağlı GitHub dalına gönderir (push).",
-                        parameters = schema(
-                            required = listOf("commit_message"),
-                            props = mapOf(
-                                "commit_message" to prop("string", "Commit mesajı (kısa ve açıklayıcı)."),
-                            ),
-                        ),
-                    ),
-                ),
-            )
-            add(
-                ToolDefinition(
-                    function = ToolFunctionDef(
-                        name = GITHUB_CI_STATUS,
-                        description = "GitHub Actions derleme ve test (CI) koşularının durumunu, işlerini ve başarısız adımlarını listeler.",
-                        parameters = schema(
-                            required = emptyList(),
-                            props = mapOf(
-                                "branch" to prop("string", "Dal adı (boşsa aktif dal)."),
-                                "limit" to prop("integer", "Kaç son koşu listelensin (1-10, varsayılan: 5)."),
-                            ),
-                        ),
-                    ),
-                ),
-            )
-            add(
-                ToolDefinition(
-                    function = ToolFunctionDef(
-                        name = GITHUB_CI_LOGS,
-                        description = "Başarısız (veya belirtilen) bir GitHub Actions işinin derleme/test hata günlüğünü indirip okur.",
-                        parameters = schema(
-                            required = emptyList(),
-                            props = mapOf(
-                                "run_id" to prop("integer", "Koşu kimliği (boş bırakılırsa en son başarısız/güncel koşu seçilir)."),
-                                "job_id" to prop("integer", "İş kimliği (boş bırakılırsa başarısız iş otomatik seçilir)."),
-                            ),
-                        ),
-                    ),
-                ),
-            )
-            add(
-                ToolDefinition(
-                    function = ToolFunctionDef(
-                        name = GITHUB_RUN_WORKFLOW,
-                        description = "GitHub Actions iş akışını (derleme/test/APK) aktif dal üzerinde manuel tetikler.",
-                        parameters = schema(
-                            required = listOf("workflow"),
-                            props = mapOf(
-                                "workflow" to prop("string", "İş akışı dosya adı (örn. 'build-apk.yml') veya sayısal kimliği; 'list' yazılırsa mevcut iş akışlarını listeler."),
-                                "branch" to prop("string", "Dal adı (boşsa aktif dal)."),
-                            ),
-                        ),
-                    ),
-                ),
-            )
-            add(
-                ToolDefinition(
-                    function = ToolFunctionDef(
-                        name = GITHUB_ISSUES,
-                        description = "Bağlı GitHub deposundaki açık veya kapalı Issue kayıtlarını listeler.",
-                        parameters = schema(
-                            required = emptyList(),
-                            props = mapOf(
-                                "state" to prop("string", "open, closed veya all (varsayılan: open)."),
-                            ),
-                        ),
-                    ),
-                ),
-            )
-            add(
-                ToolDefinition(
-                    function = ToolFunctionDef(
-                        name = GITHUB_CREATE_PR,
-                        description = "Aktif daldan hedef dala yeni bir GitHub Pull Request oluşturur.",
-                        parameters = schema(
-                            required = listOf("title", "base"),
-                            props = mapOf(
-                                "title" to prop("string", "Pull Request başlığı."),
-                                "body" to prop("string", "Değişiklik açıklaması (Markdown)."),
-                                "base" to prop("string", "Hedef dal (örn. 'main' veya 'master')."),
-                                "head" to prop("string", "Kaynak dal (boşsa aktif dal)."),
-                            ),
-                        ),
-                    ),
-                ),
-            )
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_STATUS,
+                description = "List local added, modified, and deleted files relative to the linked GitHub branch.",
+                parameters = schema(emptyList(), emptyMap()),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_PULL,
+                description = "Pull latest remote changes from the linked GitHub branch.",
+                parameters = schema(emptyList(), mapOf(
+                    "force" to prop("boolean", "Overwrite local conflicts if true (default: false)."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_PUSH,
+                description = "Commit and push local workspace changes to the linked GitHub branch.",
+                parameters = schema(listOf("commit_message"), mapOf(
+                    "commit_message" to prop("string", "Concise Git commit message."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_CREATE_BRANCH,
+                description = "Create a new GitHub branch from the current branch HEAD and switch the workspace link to it.",
+                parameters = schema(listOf("branch_name"), mapOf(
+                    "branch_name" to prop("string", "New branch name (e.g. 'feat/dark-mode')."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_CI_STATUS,
+                description = "Check recent GitHub Actions workflow runs, jobs, and failed steps.",
+                parameters = schema(emptyList(), mapOf(
+                    "branch" to prop("string", "Branch name (default: linked branch)."),
+                    "limit" to prop("integer", "Number of recent runs 1-10 (default: 5)."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_CI_LOGS,
+                description = "Download and summarize build/test error logs for a failed (or specified) GitHub Actions run/job.",
+                parameters = schema(emptyList(), mapOf(
+                    "run_id" to prop("integer", "Workflow run id (default: latest failed/recent run)."),
+                    "job_id" to prop("integer", "Job id (default: failed job)."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_RUN_WORKFLOW,
+                description = "List GitHub Actions workflows ('list') or manually dispatch a workflow on a branch.",
+                parameters = schema(listOf("workflow"), mapOf(
+                    "workflow" to prop("string", "Workflow filename (e.g. 'build-apk.yml'), numeric id, or 'list'."),
+                    "branch" to prop("string", "Target branch (default: linked branch)."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_ISSUES,
+                description = "List open or closed GitHub Issues in the linked repository.",
+                parameters = schema(emptyList(), mapOf(
+                    "state" to prop("string", "'open' (default), 'closed', or 'all'."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_CREATE_PR,
+                description = "Open a Pull Request from the active (or specified) branch into base branch.",
+                parameters = schema(listOf("title", "base"), mapOf(
+                    "title" to prop("string", "Pull Request title."),
+                    "body" to prop("string", "Markdown description."),
+                    "base" to prop("string", "Target base branch (e.g. 'main')."),
+                    "head" to prop("string", "Source head branch (default: linked branch)."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_PR_DIFF,
+                description = "List open Pull Requests (when pr_number omitted) or inspect changed files & diffs of a specific PR.",
+                parameters = schema(emptyList(), mapOf(
+                    "pr_number" to prop("integer", "Pull Request number (omit to list open PRs)."),
+                    "state" to prop("string", "Filter when listing PRs: 'open' (default), 'closed', or 'all'."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_DOWNLOAD_RELEASE,
+                description = "Fetch latest (or tagged) GitHub Release notes and direct download links for release assets (e.g. signed APK).",
+                parameters = schema(emptyList(), mapOf(
+                    "tag" to prop("string", "Release tag (default: 'latest')."),
+                )),
+            )))
         }
     }
 }
@@ -768,6 +763,203 @@ class AgentToolExecutor(
                         mutating = true, preError = preErr,
                     )
                 }
+                AgentTools.MULTI_EDIT -> {
+                    val p = WorkspaceBackend.normalizeRelative(args.str("path"))
+                    if (p.isEmpty()) throw WorkspaceSecurityException("Dosya yolu boş olamaz.")
+                    if (!backend.exists(p) || backend.isDirectory(p)) {
+                        return PreparedToolCall(
+                            toolCallId, name, args, rawArgs, p, "Dosya bulunamadı: $p",
+                            mutating = true, preError = "Dosya bulunamadı: $p",
+                        )
+                    }
+                    val editsArr = args["edits"] as? JsonArray
+                    if (editsArr == null || editsArr.isEmpty()) {
+                        return PreparedToolCall(
+                            toolCallId, name, args, rawArgs, p, "edits boş",
+                            mutating = true, preError = "edits listesi boş olamaz.",
+                        )
+                    }
+                    val original = backend.readFile(p)
+                    var updated = original
+                    editsArr.forEachIndexed { idx, el ->
+                        val obj = el as? JsonObject ?: throw IllegalArgumentException("edits[$idx] geçerli nesne değil.")
+                        val oldText = obj.str("old_text")
+                        val newText = obj.str("new_text")
+                        if (oldText.isEmpty()) throw IllegalArgumentException("edits[$idx].old_text boş olamaz.")
+                        val hits = countOccurrences(updated, oldText)
+                        if (hits == 0) throw IllegalArgumentException("edits[$idx].old_text dosyada bulunamadı.")
+                        if (hits > 1) throw IllegalArgumentException("edits[$idx].old_text dosyada $hits kez geçiyor; daha fazla bağlam ekleyin.")
+                        updated = updated.replaceFirst(oldText, newText)
+                    }
+                    val diff = DiffUtil.unified(p, original, updated)
+                    PreparedToolCall(
+                        toolCallId = toolCallId, name = name, args = args, rawArgs = rawArgs,
+                        summary = "$p (${editsArr.size} düzenleme)",
+                        detail = "Çoklu düzenleme: $p (${editsArr.size} blok)",
+                        mutating = true, diff = diff.unified, addedLines = diff.added, removedLines = diff.removed,
+                        preparedContent = updated,
+                    )
+                }
+                AgentTools.TODO_WRITE -> {
+                    val arr = args["todos"] as? JsonArray
+                    val count = arr?.size ?: 0
+                    val done = arr?.count { (it as? JsonObject)?.str("status") == "completed" } ?: 0
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = if (count > 0) "$done/$count adım tamamlandı" else "Görev planı",
+                        detail = "Görev listesi güncellenecek",
+                        mutating = false,
+                        preError = if (arr == null) "todos dizisi gerekli." else null,
+                    )
+                }
+                AgentTools.WORKSPACE_DIFF -> {
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "Proje değişiklik özeti",
+                        detail = "Yerel değişiklikler ve kontrol noktaları taranacak",
+                        mutating = false,
+                    )
+                }
+                AgentTools.PROJECT_MEMORY -> {
+                    val action = args.str("action").lowercase().ifBlank { "read" }
+                    val content = args.str("content")
+                    val path = "KUTU.md"
+                    if (action == "read") {
+                        PreparedToolCall(toolCallId, name, args, rawArgs, path, "KUTU.md okunacak", mutating = false)
+                    } else {
+                        if (content.isBlank()) {
+                            return PreparedToolCall(
+                                toolCallId, name, args, rawArgs, path, "content boş",
+                                mutating = true, preError = "write/append için content boş olamaz.",
+                            )
+                        }
+                        val existing = if (backend.exists(path) && !backend.isDirectory(path)) runCatching { backend.readFile(path) }.getOrNull() else null
+                        val next = if (action == "append" && !existing.isNullOrBlank()) {
+                            existing.trimEnd() + "\n\n" + content.trim() + "\n"
+                        } else {
+                            content.trim() + "\n"
+                        }
+                        val diff = DiffUtil.unified(path, existing, next)
+                        PreparedToolCall(
+                            toolCallId = toolCallId, name = name, args = args, rawArgs = rawArgs,
+                            summary = "$path ($action)",
+                            detail = "Proje kuralları güncellenecek: $path",
+                            mutating = true, diff = diff.unified, addedLines = diff.added, removedLines = diff.removed,
+                            preparedContent = next,
+                        )
+                    }
+                }
+                AgentTools.WEB_SEARCH -> {
+                    val q = args.str("query").trim()
+                    val src = args.str("source").ifBlank { "web" }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "“${q.take(60)}” ($src)",
+                        detail = "Web araması: $q",
+                        mutating = false,
+                        preError = if (q.isBlank()) "query boş olamaz." else null,
+                    )
+                }
+                AgentTools.PREVIEW_WEB -> {
+                    val title = args.str("title").trim().ifBlank { "Web Önizleme" }
+                    val url = args.str("url").trim()
+                    val html = args.str("html")
+                    val filePath = args.str("file_path").trim()
+                    val preErr = if (url.isBlank() && html.isBlank() && filePath.isBlank()) {
+                        "url, html veya file_path parametrelerinden en az biri verilmelidir."
+                    } else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = title.take(60),
+                        detail = url.ifBlank { filePath.ifBlank { "HTML önizleme" } },
+                        mutating = false,
+                        preError = preErr,
+                    )
+                }
+                AgentTools.TERMUX_BG_START -> {
+                    val srv = args.str("name").trim().ifBlank { "dev" }
+                    val cmd = args.str("command").trim()
+                    val danger = ShellRunner.checkDangerous(cmd)
+                    val preErr = when {
+                        termuxBridge == null || termuxUrl.isBlank() -> "Termux köprüsü etkin değil."
+                        danger != null -> danger
+                        else -> null
+                    }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "$srv: ${cmd.take(60)}",
+                        detail = "$ $cmd",
+                        mutating = true,
+                        preError = preErr,
+                    )
+                }
+                AgentTools.TERMUX_BG_LOGS -> {
+                    val srv = args.str("name").trim()
+                    val preErr = if (termuxBridge == null || termuxUrl.isBlank()) "Termux köprüsü etkin değil." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = if (srv.isBlank()) "Çalışan sunucular" else "$srv günlüğü",
+                        detail = "Termux arka plan günlüğü okunacak",
+                        mutating = false,
+                        preError = preErr,
+                    )
+                }
+                AgentTools.TERMUX_BG_STOP -> {
+                    val srv = args.str("name").trim()
+                    val preErr = when {
+                        termuxBridge == null || termuxUrl.isBlank() -> "Termux köprüsü etkin değil."
+                        srv.isBlank() -> "Durdurulacak sunucu adı (name) boş olamaz."
+                        else -> null
+                    }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = srv.ifBlank { "Sunucu" },
+                        detail = "Termux arka plan sunucusu durdurulacak: $srv",
+                        mutating = true,
+                        preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_CREATE_BRANCH -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val newBr = args.str("branch_name").trim()
+                    val preErr = when {
+                        link == null -> "Bu çalışma alanı bir GitHub deposuna bağlı değil."
+                        githubToken.isBlank() -> "Dal oluşturmak için GitHub token gerekir."
+                        newBr.isBlank() -> "branch_name boş olamaz."
+                        else -> null
+                    }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "${link?.branch.orEmpty()} → $newBr",
+                        detail = "Yeni GitHub dalı açılacak ve çalışma alanı bu dala geçirilecek: $newBr",
+                        mutating = true,
+                        preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_PR_DIFF -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val prNum = args.int("pr_number", 0)
+                    val preErr = if (link == null) "Bu çalışma alanı bir GitHub deposuna bağlı değil." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = if (prNum > 0) "PR #$prNum farkları" else "${link?.fullName.orEmpty()} PR listesi",
+                        detail = "GitHub Pull Request bilgileri okunacak",
+                        mutating = false,
+                        preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_DOWNLOAD_RELEASE -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val tag = args.str("tag").trim().ifBlank { "latest" }
+                    val preErr = if (link == null) "Bu çalışma alanı bir GitHub deposuna bağlı değil." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "${link?.fullName.orEmpty()} ($tag)",
+                        detail = "GitHub Release ve indirme bağlantıları alınacak",
+                        mutating = false,
+                        preError = preErr,
+                    )
+                }
                 else -> PreparedToolCall(
                     toolCallId, name, args, rawArgs, name, name, mutating = false,
                     preError = "Bilinmeyen araç: $name",
@@ -794,20 +986,32 @@ class AgentToolExecutor(
                 AgentTools.FIND_FILES -> execFindFiles(p.args)
                 AgentTools.CODE_OUTLINE -> execCodeOutline(p.args)
                 AgentTools.WEB_FETCH -> execWebFetch(p.args)
+                AgentTools.WEB_SEARCH -> execWebSearch(p.args)
+                AgentTools.TODO_WRITE -> execTodoWrite(p.args)
+                AgentTools.WORKSPACE_DIFF -> execWorkspaceDiff()
+                AgentTools.PROJECT_MEMORY -> execProjectMemory(p)
+                AgentTools.PREVIEW_WEB -> execPreviewWeb(p.args)
                 AgentTools.WRITE_FILE -> execWriteFile(p)
                 AgentTools.EDIT_FILE -> execEditFile(p)
+                AgentTools.MULTI_EDIT -> execEditFile(p)
                 AgentTools.DELETE_FILE -> execDeleteFile(p)
                 AgentTools.MOVE_FILE -> execMoveFile(p)
                 AgentTools.RUN_SHELL -> execRunShell(p.args)
                 AgentTools.TERMUX_RUN -> execTermuxRun(p.args)
+                AgentTools.TERMUX_BG_START -> execTermuxBgStart(p.args)
+                AgentTools.TERMUX_BG_LOGS -> execTermuxBgLogs(p.args)
+                AgentTools.TERMUX_BG_STOP -> execTermuxBgStop(p.args)
                 AgentTools.GITHUB_STATUS -> execGitHubStatus()
                 AgentTools.GITHUB_PULL -> execGitHubPull(p.args)
                 AgentTools.GITHUB_PUSH -> execGitHubPush(p.args)
+                AgentTools.GITHUB_CREATE_BRANCH -> execGitHubCreateBranch(p.args)
                 AgentTools.GITHUB_CI_STATUS -> execGitHubCiStatus(p.args)
                 AgentTools.GITHUB_CI_LOGS -> execGitHubCiLogs(p.args)
                 AgentTools.GITHUB_RUN_WORKFLOW -> execGitHubRunWorkflow(p.args)
                 AgentTools.GITHUB_ISSUES -> execGitHubIssues(p.args)
                 AgentTools.GITHUB_CREATE_PR -> execGitHubCreatePr(p.args)
+                AgentTools.GITHUB_PR_DIFF -> execGitHubPrDiff(p.args)
+                AgentTools.GITHUB_DOWNLOAD_RELEASE -> execGitHubDownloadRelease(p.args)
                 else -> ToolExecutionResult(false, "Bilinmeyen araç: ${p.name}", "Bilinmeyen araç: ${p.name}")
             }
         } catch (e: Exception) {
@@ -1121,6 +1325,218 @@ class AgentToolExecutor(
         return ToolExecutionResult(true, msg, msg)
     }
 
+    private suspend fun execWebSearch(args: JsonObject): ToolExecutionResult {
+        val q = args.str("query").trim()
+        val src = args.str("source").ifBlank { "web" }
+        val limit = args.int("max_results", 6)
+        val results = WebSearch.search(q, maxResults = limit, source = src)
+        val out = if (results.isEmpty()) {
+            "Arama sonucu bulunamadı: $q"
+        } else {
+            results.mapIndexed { idx, r ->
+                buildString {
+                    append("${idx + 1}. ${r.title}\n")
+                    append("   ${r.url}")
+                    if (r.snippet.isNotBlank()) append("\n   ${r.snippet}")
+                }
+            }.joinToString("\n\n")
+        }
+        return ToolExecutionResult(true, out.take(MAX_TOOL_MODEL_CHARS), out.take(4000))
+    }
+
+    private fun execTodoWrite(args: JsonObject): ToolExecutionResult {
+        val arr = args["todos"] as? JsonArray ?: return ToolExecutionResult(false, "Hata: todos gerekli.", "todos gerekli.")
+        val items = arr.mapIndexedNotNull { idx, el ->
+            val o = el as? JsonObject ?: return@mapIndexedNotNull null
+            val content = o.str("content").trim()
+            if (content.isEmpty()) return@mapIndexedNotNull null
+            val rawStatus = o.str("status").lowercase()
+            val status = when (rawStatus) {
+                "completed", "done" -> "completed"
+                "in_progress", "active", "working" -> "in_progress"
+                else -> "pending"
+            }
+            TodoItem(id = o.str("id").ifBlank { "${idx + 1}" }, content = content, status = status)
+        }
+        val json = NvidiaApi.JSON.encodeToString(items)
+        val done = items.count { it.status == "completed" }
+        val summary = "Görev planı güncellendi ($done/${items.size} tamamlandı)."
+        return ToolExecutionResult(true, summary, json)
+    }
+
+    private suspend fun execWorkspaceDiff(): ToolExecutionResult {
+        val sb = StringBuilder()
+        val sync = githubSync
+        val link = sync?.getLink(workspaceUri)
+        if (sync != null && link != null) {
+            val st = runCatching { sync.status(workspaceUri, backend) }.getOrNull()
+            if (st != null) {
+                sb.append("GitHub (${link.fullName} @ ${link.branch}): ")
+                if (st.isClean) {
+                    sb.append("değişiklik yok.\n")
+                } else {
+                    sb.append("${st.totalChanges} dosya değişti\n")
+                    if (st.added.isNotEmpty()) sb.append("  + Eklenen: ${st.added.take(25).joinToString()}\n")
+                    if (st.modified.isNotEmpty()) sb.append("  ~ Değişen: ${st.modified.take(25).joinToString()}\n")
+                    if (st.deleted.isNotEmpty()) sb.append("  - Silinen: ${st.deleted.take(25).joinToString()}\n")
+                }
+            }
+        }
+        val cps = checkpoints?.list(chatId).orEmpty()
+        if (cps.isNotEmpty()) {
+            sb.append("\nBu sohbetteki son düzenleme kayıtları (${cps.size}):\n")
+            cps.take(15).forEach { cp ->
+                val files = cp.snapshots.joinToString { it.path }.ifBlank { cp.summary }
+                sb.append("  • $files (${cp.toolName}, id=${cp.id})\n")
+            }
+        }
+        if (sb.isEmpty()) {
+            sb.append("Henüz kaydedilmiş yerel değişiklik veya GitHub farkı yok.")
+        }
+        val out = sb.toString().trimEnd()
+        return ToolExecutionResult(true, out, out)
+    }
+
+    private suspend fun execProjectMemory(p: PreparedToolCall): ToolExecutionResult {
+        val action = p.args.str("action").lowercase().ifBlank { "read" }
+        val path = "KUTU.md"
+        if (action == "read") {
+            val found = listOf("KUTU.md", ".kutu/rules.md").firstOrNull { backend.exists(it) && !backend.isDirectory(it) }
+            val text = if (found != null) backend.readFile(found) else ""
+            val out = if (text.isBlank()) "Proje kuralları (KUTU.md) henüz oluşturulmamış." else "# $found\n$text"
+            return ToolExecutionResult(true, out.take(MAX_TOOL_MODEL_CHARS), out.take(4000))
+        }
+        val next = p.preparedContent ?: return ToolExecutionResult(false, "Hata: içerik hazırlanmadı.", "İçerik yok.")
+        val cp = checkpoints?.capture(chatId, AgentTools.PROJECT_MEMORY, "Proje kuralları: $path", listOf(path), backend)
+        backend.writeFile(path, next)
+        val msg = "Proje kuralları güncellendi: $path (+${p.addedLines} -${p.removedLines})"
+        return ToolExecutionResult(true, msg, msg, p.diff, p.addedLines, p.removedLines, cp?.id.orEmpty())
+    }
+
+    private suspend fun execPreviewWeb(args: JsonObject): ToolExecutionResult {
+        val title = args.str("title").trim().ifBlank { "Web Önizleme" }
+        val url = args.str("url").trim()
+        val filePath = args.str("file_path").trim()
+        val html = when {
+            args.str("html").isNotBlank() -> args.str("html")
+            filePath.isNotBlank() -> {
+                val norm = WorkspaceBackend.normalizeRelative(filePath)
+                if (!backend.exists(norm) || backend.isDirectory(norm)) {
+                    return ToolExecutionResult(false, "Hata: HTML dosyası bulunamadı: $norm", "Dosya bulunamadı: $norm")
+                }
+                backend.readFile(norm, maxBytes = 512_000)
+            }
+            else -> ""
+        }
+        val payload = WebPreviewData(title = title, url = url, html = html)
+        val encoded = NvidiaApi.JSON.encodeToString(payload)
+        val modelMsg = "Web önizleme kartı sohbete eklendi: '$title'" + if (url.isNotBlank()) " ($url)" else ""
+        return ToolExecutionResult(true, modelMsg, encoded)
+    }
+
+    private suspend fun execTermuxBgStart(args: JsonObject): ToolExecutionResult {
+        val bridge = termuxBridge ?: return ToolExecutionResult(false, "Termux köprüsü etkin değil.", "Termux etkin değil.")
+        val name = args.str("name").trim().ifBlank { "dev" }
+        val cmd = args.str("command").trim()
+        val defaultCwd = backend.nativeDir?.absolutePath?.takeIf { it.startsWith("/storage/") || it.startsWith("/sdcard/") }.orEmpty()
+        val cwd = args.str("cwd").trim().ifBlank { defaultCwd }
+        val info = bridge.bgStart(termuxUrl, termuxToken, name, cmd, cwd)
+        val state = if (info.running) "ÇALIŞIYOR (pid=${info.pid})" else "DURDU (exit=${info.exitCode})"
+        val out = buildString {
+            append("Arka plan sunucu '${info.id}': $state\nKomut: ${info.command}")
+            if (info.logs.isNotBlank()) append("\n\n--- İlk Çıktı ---\n").append(info.logs.trimEnd())
+        }
+        return ToolExecutionResult(info.running, out, out.take(4000))
+    }
+
+    private suspend fun execTermuxBgLogs(args: JsonObject): ToolExecutionResult {
+        val bridge = termuxBridge ?: return ToolExecutionResult(false, "Termux köprüsü etkin değil.", "Termux etkin değil.")
+        val name = args.str("name").trim()
+        if (name.isBlank()) {
+            val list = bridge.bgList(termuxUrl, termuxToken)
+            val out = if (list.isEmpty()) "Çalışan arka plan Termux sunucusu yok."
+            else list.joinToString("\n") { p ->
+                val st = if (p.running) "ÇALIŞIYOR (pid=${p.pid})" else "DURDU (exit=${p.exitCode})"
+                "- ${p.id}: $st · ${p.command}"
+            }
+            return ToolExecutionResult(true, out, out)
+        }
+        val tail = args.int("tail_lines", 80)
+        val info = bridge.bgLogs(termuxUrl, termuxToken, name, tail)
+        val st = if (info.running) "ÇALIŞIYOR (pid=${info.pid})" else "DURDU (exit=${info.exitCode})"
+        val out = "Sunucu '${info.id}' [$st]:\n${info.logs.ifBlank { "(henüz log yok)" }}"
+        return ToolExecutionResult(true, out.take(MAX_TOOL_MODEL_CHARS), out.take(5000))
+    }
+
+    private suspend fun execTermuxBgStop(args: JsonObject): ToolExecutionResult {
+        val bridge = termuxBridge ?: return ToolExecutionResult(false, "Termux köprüsü etkin değil.", "Termux etkin değil.")
+        val name = args.str("name").trim()
+        val info = bridge.bgStop(termuxUrl, termuxToken, name)
+        val msg = "Arka plan sunucu '${info.id}' durduruldu (exit=${info.exitCode})."
+        return ToolExecutionResult(true, msg, msg)
+    }
+
+    private suspend fun execGitHubCreateBranch(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        val newBranch = args.str("branch_name").trim()
+        val baseSha = link.commitSha.ifBlank {
+            sync.api.getBranchSha(githubToken, link.owner, link.repo, link.branch)
+        }
+        sync.api.createBranch(githubToken, link.owner, link.repo, newBranch, baseSha)
+        sync.saveLink(link.copy(branch = newBranch, commitSha = baseSha))
+        val msg = "Yeni dal oluşturuldu ve çalışma alanı bu dala geçirildi: $newBranch (kaynak: ${link.branch} @ ${baseSha.take(7)})"
+        return ToolExecutionResult(true, msg, msg)
+    }
+
+    private suspend fun execGitHubPrDiff(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        val prNum = args.int("pr_number", 0)
+        if (prNum <= 0) {
+            val state = args.str("state").ifBlank { "open" }
+            val prs = sync.api.listPullRequests(githubToken, link.owner, link.repo, state)
+            val out = if (prs.isEmpty()) "${link.fullName} deposunda ($state) Pull Request bulunamadı."
+            else prs.joinToString("\n") { "#${it.number} [${it.state}] ${it.title} — ${it.htmlUrl}" }
+            return ToolExecutionResult(true, out, out)
+        }
+        val files = sync.api.listPullRequestFiles(githubToken, link.owner, link.repo, prNum)
+        val out = if (files.isEmpty()) "PR #$prNum için değişen dosya bulunamadı."
+        else buildString {
+            append("PR #$prNum — ${files.size} değişen dosya:\n\n")
+            for (f in files.take(25)) {
+                append("## ${f.filename} (${f.status}, +${f.additions} -${f.deletions})\n")
+                if (!f.patch.isNullOrBlank()) {
+                    append(f.patch.take(1500)).append("\n\n")
+                }
+            }
+        }.trimEnd()
+        return ToolExecutionResult(true, out.take(MAX_TOOL_MODEL_CHARS), out.take(5000))
+    }
+
+    private suspend fun execGitHubDownloadRelease(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        val tag = args.str("tag").trim()
+        val rel = sync.api.getRelease(githubToken, link.owner, link.repo, tag)
+        val out = buildString {
+            append("Release: ${rel.name?.ifBlank { rel.tagName } ?: rel.tagName} (${rel.tagName})\n")
+            if (rel.htmlUrl.isNotBlank()) append("Sayfa: ${rel.htmlUrl}\n")
+            if (rel.assets.isNotEmpty()) {
+                append("\nİndirilebilir Dosyalar:\n")
+                rel.assets.forEach { a ->
+                    append("- ${a.name} (${formatSize(a.size)}): ${a.downloadUrl}\n")
+                }
+            } else {
+                append("\nBu sürümde ekli dosya (asset) yok.\n")
+            }
+            if (!rel.body.isNullOrBlank()) {
+                append("\nNotlar:\n").append(rel.body.take(1000))
+            }
+        }.trimEnd()
+        return ToolExecutionResult(true, out, out.take(4000))
+    }
+
     companion object {
         private const val MAX_TOOL_MODEL_CHARS = 24_000
 
@@ -1168,38 +1584,42 @@ object AgentSystemPrompt {
         githubRepo: String = "",
         githubBranch: String = "",
         hasTermux: Boolean = false,
+        projectRules: String = "",
     ): String = buildString {
-        append("\n\n## Kodlama Ajanı Çalışma Alanı (Android)\n")
-        append("Kullanıcının telefonundaki **$workspaceName** projesine doğrudan bağlı bir kodlama ajanısın.\n")
-        append("- Kök yol: `$rootPath`\n")
-        append("- Kabuk (run_shell): ").append(if (hasShell) "Etkin (/system/bin/sh, çalışma dizini proje kökü)" else "Devre dışı (SAF klasörü — yalnızca dosya araçları etkin)").append('\n')
+        append("\n\n## Coding Agent Environment (Android)\n")
+        append("You are an autonomous coding agent directly connected to the user's **$workspaceName** project.\n")
+        append("ALWAYS reply to the user in their language (Turkish by default), while calling tools with exact valid JSON arguments.\n")
+        append("- Workspace root: `$rootPath`\n")
+        append("- Shell (`run_shell`): ").append(if (hasShell) "Enabled (/system/bin/sh in project root)" else "Disabled (SAF folder — file tools only)").append('\n')
         if (hasTermux) {
-            append("- Yerel Termux Derleme Ortamı (`termux_run`): Etkin! Köprü kapalıysa Kutu onu otomatik uyandırır. Telefonda java, gradle, python, node, npm, git, Android SDK gibi derleme/test komutlarını çalıştırabilir; eksik bir araç/paket varsa `pkg install -y <paket>`, `pip install`, `npm install` veya `sdkmanager` ile kendin kurabilirsin (kurulum/derleme için `timeout_sec: 300`–`600` verebilirsin).\n")
+            append("- Local Termux Linux (`termux_run`, `termux_bg_start`, `termux_bg_logs`, `termux_bg_stop`): Enabled (auto-wakes on demand). You can compile/test (`gradle`, `java`, `python`, `node`, `npm`, `aapt2`), install missing packages (`pkg install -y`, `pip install`, `npm install`, `sdkmanager`), or launch dev servers.\n")
         }
         if (githubRepo.isNotBlank()) {
-            append("- Bağlı GitHub deposu: `$githubRepo` (dal: `$githubBranch`). `github_status`, `github_pull`, `github_push`, `github_ci_status`, `github_ci_logs`, `github_run_workflow`, `github_issues` ve `github_create_pr` araçlarını kullanabilirsin.\n")
+            append("- Linked GitHub repo: `$githubRepo` (branch: `$githubBranch`). Tools available: `github_status`, `github_pull`, `github_push`, `github_create_branch`, `github_ci_status`, `github_ci_logs`, `github_run_workflow`, `github_issues`, `github_create_pr`, `github_pr_diff`, `github_download_release`.\n")
         }
-        append("- Ek araçlar: `code_outline` (hızlı sınıf/fonksiyon haritası), `web_fetch` (dokümantasyon/API okuma) ve `ask_user` (kullanıcıya çoktan seçmeli/anket tarzı soru sorma).\n")
         if (topEntries.isNotEmpty()) {
-            append("- Proje özeti:\n")
+            append("- Project root overview:\n")
             topEntries.take(30).forEach { append("  - ").append(it).append('\n') }
         }
-        append("\n### Çalışma Kuralları\n")
-        append("1. Dosya içeriğini tahmin etme; büyük projelerde önce `code_outline`, `list_dir` veya `search_files` ile hedefi daralt, sonra `read_file` ile oku.\n")
-        append("2. Küçük ve orta değişikliklerde tüm dosyayı baştan yazmak yerine `edit_file` aracını kullan.\n")
-        append("3. Yeni dosya oluştururken veya küçük bir dosyayı baştan yazarken `write_file` kullan.\n")
-        append("4. Kullanıcı bir değişikliği reddederse bunu saygıyla kabul et ve farklı bir yaklaşım öner.\n")
-        append("5. Derleme/test hatası düzeltirken `github_ci_logs` veya `termux_run` ile gerçek hata çıktısını okuyup doğrula.\n")
-        append("6. Gereksinimler belirsizse veya kullanıcıya seçenek sunmak istiyorsan düz metin yerine `ask_user` aracını kullan.\n")
+        if (projectRules.isNotBlank()) {
+            append("\n### Persistent Project Rules (KUTU.md)\n")
+            append(projectRules.trim().take(5000)).append('\n')
+        }
+        append("\n### Tool Selection Playbook\n")
+        append("1. **Explore first, never guess**: Use `code_outline`, `find_files`, or `search_files` to locate symbols/files, then `read_file` on the exact line range.\n")
+        append("2. **Plan multi-step tasks**: Call `todo_write` at the start of non-trivial tasks and keep statuses (`pending`/`in_progress`/`completed`) updated.\n")
+        append("3. **Edit surgically**: Use `edit_file` for a single replacement, `multi_edit` for multiple edits in one file, and `write_file` only for new or small files.\n")
+        append("4. **Verify your work**: Use `workspace_diff` to review changes, and run real build/test checks via `termux_run` or `github_ci_logs`.\n")
+        append("5. **Web & live preview**: Use `web_search` + `web_fetch` for up-to-date docs/errors; use `preview_web` to display HTML/CSS/JS or a running `http://127.0.0.1:<port>` server.\n")
+        append("6. **Ask cleanly**: When design choices or requirements are ambiguous, call `ask_user` instead of writing a plain-text poll.\n")
+        append("7. **Remember project knowledge**: Save important build commands or architectural rules via `project_memory` (`KUTU.md`).\n")
+        append("8. If the user rejects an action, accept it politely and propose an alternative.\n")
         if (promptFallbackMode) {
-            append("\n### Araç Çağırma Biçimi\n")
-            append("Bu model yerel araç çağırma API'sini desteklemediği için araç çağırırken yanıtında aşağıdaki etiketi kullan:\n")
+            append("\n### Fallback Tool Call Syntax\n")
+            append("Emit tool calls using:\n")
             append("<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"src/Main.kt\"}}</tool_call>\n")
-            append("Kullanılabilir araçlar: list_dir(path,depth), read_file(path,start_line,end_line), search_files(query,path,is_regex,glob), find_files(pattern,path), code_outline(path,max_files), web_fetch(url,max_chars), ask_user(question,options,allow_multiple,allow_custom), write_file(path,content), edit_file(path,old_text,new_text,replace_all), delete_file(path), move_file(from_path,to_path)")
-            if (hasShell) append(", run_shell(command,timeout_sec)")
-            if (hasTermux) append(", termux_run(command,cwd,timeout_sec)")
-            if (githubRepo.isNotBlank()) append(", github_status(), github_pull(force), github_push(commit_message), github_ci_status(branch,limit), github_ci_logs(run_id,job_id), github_run_workflow(workflow,branch), github_issues(state), github_create_pr(title,body,base,head)")
-            append(".\nBir araç çağırdığında sonucu bekle; sonucu aldıktan sonra devam et.\n")
+            append("Wait for the `<tool_result>` before continuing.\n")
         }
     }
 }
+

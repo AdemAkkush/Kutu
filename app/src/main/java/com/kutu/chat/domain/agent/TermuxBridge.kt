@@ -36,10 +36,25 @@ data class TermuxExecResponse(
     val durationMs: Long = 0L,
 )
 
+@Serializable
+data class TermuxBgProcess(
+    val id: String = "",
+    val pid: Int = 0,
+    val command: String = "",
+    val running: Boolean = false,
+    val exitCode: Int? = null,
+    val logs: String = "",
+)
+
+@Serializable
+data class TermuxBgListResponse(
+    val processes: List<TermuxBgProcess> = emptyList(),
+)
+
 /**
  * Telefondaki Termux ortamında çalışan yerel köprü (127.0.0.1:8765) ile iletişim kurar.
  * Köprü kapalıysa [autoStarter] üzerinden Termux'un resmi RUN_COMMAND servisiyle köprüyü
- * arka planda otomatik uyandırıp komutu kesintisiz çalıştırır.
+ * arka planda otomatik uyandırıp komutu veya arka plan sunucusunu kesintisiz çalıştırır.
  */
 class TermuxBridge(
     private val client: OkHttpClient = defaultClient(),
@@ -71,12 +86,107 @@ class TermuxBridge(
         ShellRunner.checkDangerous(command)?.let {
             return@withContext TermuxExecResponse(exitCode = -1, stderr = it)
         }
-        try {
+        withAutoWake(baseUrl, token, autoWake) {
             execOnce(baseUrl, token, command, cwd, timeoutSec)
+        }
+    }
+
+    /** Dev sunucusu (`npm run dev`, `python -m http.server` vb.) gibi uzun süreli işi arka planda başlatır. */
+    suspend fun bgStart(
+        baseUrl: String,
+        token: String,
+        name: String,
+        command: String,
+        cwd: String = "",
+        autoWake: Boolean = true,
+    ): TermuxBgProcess = withContext(Dispatchers.IO) {
+        ShellRunner.checkDangerous(command)?.let { throw IOException(it) }
+        val payload = buildJsonObject {
+            put("id", name.ifBlank { "srv_${System.currentTimeMillis() % 10000}" })
+            put("command", command)
+            if (cwd.isNotBlank()) put("cwd", cwd)
+        }.toString()
+        withAutoWake(baseUrl, token, autoWake) {
+            postJson(baseUrl, token, "/bg/start", payload)
+        }
+    }
+
+    /** Arka plan sürecinin son log satırlarını ve çalışma durumunu okur (id boşsa çalışan tüm süreçleri listeler). */
+    suspend fun bgLogs(
+        baseUrl: String,
+        token: String,
+        id: String,
+        tailLines: Int = 80,
+        autoWake: Boolean = true,
+    ): TermuxBgProcess = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject {
+            put("id", id)
+            put("tail", tailLines.coerceIn(10, 400))
+        }.toString()
+        withAutoWake(baseUrl, token, autoWake) {
+            postJson(baseUrl, token, "/bg/logs", payload)
+        }
+    }
+
+    suspend fun bgList(
+        baseUrl: String,
+        token: String,
+        autoWake: Boolean = true,
+    ): List<TermuxBgProcess> = withContext(Dispatchers.IO) {
+        withAutoWake(baseUrl, token, autoWake) {
+            val url = baseUrl.trim().trimEnd('/') + "/bg/list"
+            val req = Request.Builder().url(url).header("X-Kutu-Token", token.trim()).get().build()
+            client.newCall(req).execute().use { res ->
+                val body = res.body?.string().orEmpty()
+                if (!res.isSuccessful) throw IOException("Termux bg/list hatası (${res.code}): ${body.take(250)}")
+                NvidiaApi.JSON.decodeFromString<TermuxBgListResponse>(body).processes
+            }
+        }
+    }
+
+    suspend fun bgStop(
+        baseUrl: String,
+        token: String,
+        id: String,
+        autoWake: Boolean = true,
+    ): TermuxBgProcess = withContext(Dispatchers.IO) {
+        val payload = buildJsonObject { put("id", id) }.toString()
+        withAutoWake(baseUrl, token, autoWake) {
+            postJson(baseUrl, token, "/bg/stop", payload)
+        }
+    }
+
+    private suspend fun <T> withAutoWake(
+        baseUrl: String,
+        token: String,
+        autoWake: Boolean,
+        block: () -> T,
+    ): T {
+        return try {
+            block()
         } catch (e: IOException) {
             if (!autoWake || !isConnectFailure(e) || autoStarter == null) throw e
             wakeAndWait(baseUrl, token)
-            execOnce(baseUrl, token, command, cwd, timeoutSec)
+            block()
+        }
+    }
+
+    private inline fun <reified T> postJson(baseUrl: String, token: String, path: String, payload: String): T {
+        val url = baseUrl.trim().trimEnd('/') + path
+        val req = Request.Builder()
+            .url(url)
+            .header("X-Kutu-Token", token.trim())
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        client.newCall(req).execute().use { res ->
+            val body = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                throw IOException(
+                    if (res.code == 404) "Termux köprüsü eski sürüm ($path yok). Ayarlar → Termux → 1. kurulum komutunu yeniden çalıştırın."
+                    else "Termux köprüsü hatası (${res.code}): ${body.take(300)}",
+                )
+            }
+            return NvidiaApi.JSON.decodeFromString(body)
         }
     }
 
@@ -147,7 +257,6 @@ class TermuxBridge(
                 return healthOnce(baseUrl, token)
             } catch (e: IOException) {
                 lastErr = e
-                // 401/403 yetkilendirme hatasıysa boşuna beklemeye gerek yok
                 if (e.message.orEmpty().contains("401") || e.message.orEmpty().contains("403")) throw e
             }
         }
@@ -193,10 +302,6 @@ class TermuxBridge(
             ContextCompat.checkSelfPermission(context, PERMISSION_RUN_COMMAND) == PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
 
-        /**
-         * Termux'un resmi RunCommandService mekanizmasıyla `~/start-kutu-bridge.sh` betiğini
-         * arka planda çalıştırarak köprüyü isteğe bağlı otomatik uyandırır.
-         */
         fun androidAutoStarter(context: Context): suspend () -> Boolean = {
             if (!isTermuxInstalled(context) || !hasRunCommandPermission(context)) {
                 false
@@ -227,9 +332,9 @@ class TermuxBridge(
         /**
          * Termux'ta tek yapıştırmayla:
          * 1) `allow-external-apps = true` ayarını açar (Kutu'nun otomatik uyandırabilmesi için),
-         * 2) `~/kutu-bridge.py` köprüsünü kurar (paket kurulumu ve SDK ortam değişkenleriyle),
+         * 2) `~/kutu-bridge.py` köprüsünü kurar (exec + arka plan sunucu /bg/start, /bg/logs, /bg/stop + SDK ortam değişkenleri),
          * 3) `~/start-kutu-bridge.sh` ve `~/.termux/boot/kutu-bridge.sh` otomatik başlatma betiklerini yazar,
-         * 4) Köprüyü arka planda hemen başlatır.
+         * 4) Eski çalışan köprü varsa yeniler ve arka planda başlatır.
          */
         fun bridgeSetupCommand(token: String, port: Int = 8765): String = """
 pkg update -y && pkg install -y python && \
@@ -237,11 +342,12 @@ mkdir -p ~/.termux ~/.termux/boot && \
 (grep -q '^allow-external-apps' ~/.termux/termux.properties 2>/dev/null || echo 'allow-external-apps = true' >> ~/.termux/termux.properties) && \
 (command -v termux-reload-settings >/dev/null 2>&1 && termux-reload-settings || true) && \
 cat <<'PYEOF' > ~/kutu-bridge.py
-import json, os, shutil, subprocess, time
+import json, os, signal, shutil, subprocess, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = "$token"
 PORT = $port
+BG_PROCS = {}
 
 def build_env():
     env = os.environ.copy()
@@ -271,6 +377,27 @@ def detect_tools():
             found[name] = p
     return found
 
+def bg_info(pid_key, tail=80):
+    entry = BG_PROCS.get(pid_key)
+    if not entry: return None
+    proc = entry["proc"]
+    rc = proc.poll()
+    logs = ""
+    try:
+        with open(entry["log"], "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+            logs = "".join(lines[-tail:])[-12000:]
+    except Exception:
+        pass
+    return {
+        "id": pid_key,
+        "pid": proc.pid,
+        "command": entry["command"],
+        "running": rc is None,
+        "exitCode": rc,
+        "logs": logs,
+    }
+
 class Handler(BaseHTTPRequestHandler):
     def _auth(self):
         if self.headers.get("X-Kutu-Token", "") != TOKEN:
@@ -288,41 +415,84 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _body(self):
+        n = int(self.headers.get("Content-Length", "0"))
+        return json.loads(self.rfile.read(n).decode("utf-8")) if n > 0 else {}
+
     def do_GET(self):
         if not self._auth(): return
         if self.path == "/health":
             self._json(200, {"ok": True, "tools": detect_tools(), "home": os.path.expanduser("~")})
+        elif self.path == "/bg/list":
+            items = [bg_info(k, 20) for k in list(BG_PROCS.keys())]
+            self._json(200, {"processes": [x for x in items if x]})
         else:
             self._json(404, {"error": "not found"})
 
     def do_POST(self):
         if not self._auth(): return
-        if self.path != "/exec":
-            self._json(404, {"error": "not found"}); return
-        n = int(self.headers.get("Content-Length", "0"))
-        req = json.loads(self.rfile.read(n).decode("utf-8"))
-        cmd = req.get("command", "")
-        cwd = req.get("cwd", "") or os.path.expanduser("~")
-        if not os.path.isdir(cwd): cwd = os.path.expanduser("~")
-        timeout = min(max(int(req.get("timeoutSec", 180)), 5), 600)
-        t0 = time.time()
-        try:
-            p = subprocess.run(cmd, shell=True, cwd=cwd, env=build_env(), capture_output=True, text=True, timeout=timeout)
-            self._json(200, {
-                "exitCode": p.returncode,
-                "stdout": p.stdout[-16000:],
-                "stderr": p.stderr[-8000:],
-                "timedOut": False,
-                "durationMs": int((time.time() - t0) * 1000),
-            })
-        except subprocess.TimeoutExpired as e:
-            self._json(200, {
-                "exitCode": -1,
-                "stdout": (e.stdout or "")[-16000:] if isinstance(e.stdout, str) else "",
-                "stderr": "Zaman asimi (" + str(timeout) + "s)",
-                "timedOut": True,
-                "durationMs": int((time.time() - t0) * 1000),
-            })
+        req = self._body()
+        if self.path == "/exec":
+            cmd = req.get("command", "")
+            cwd = req.get("cwd", "") or os.path.expanduser("~")
+            if not os.path.isdir(cwd): cwd = os.path.expanduser("~")
+            timeout = min(max(int(req.get("timeoutSec", 180)), 5), 600)
+            t0 = time.time()
+            try:
+                p = subprocess.run(cmd, shell=True, cwd=cwd, env=build_env(), capture_output=True, text=True, timeout=timeout)
+                self._json(200, {
+                    "exitCode": p.returncode,
+                    "stdout": p.stdout[-16000:],
+                    "stderr": p.stderr[-8000:],
+                    "timedOut": False,
+                    "durationMs": int((time.time() - t0) * 1000),
+                })
+            except subprocess.TimeoutExpired as e:
+                self._json(200, {
+                    "exitCode": -1,
+                    "stdout": (e.stdout or "")[-16000:] if isinstance(e.stdout, str) else "",
+                    "stderr": "Zaman asimi (" + str(timeout) + "s)",
+                    "timedOut": True,
+                    "durationMs": int((time.time() - t0) * 1000),
+                })
+        elif self.path == "/bg/start":
+            bid = str(req.get("id") or f"srv_{int(time.time())}")
+            cmd = req.get("command", "")
+            cwd = req.get("cwd", "") or os.path.expanduser("~")
+            if not os.path.isdir(cwd): cwd = os.path.expanduser("~")
+            if bid in BG_PROCS and BG_PROCS[bid]["proc"].poll() is None:
+                try: os.killpg(os.getpgid(BG_PROCS[bid]["proc"].pid), signal.SIGTERM)
+                except Exception: pass
+            log_path = os.path.join(os.path.expanduser("~"), f".kutu-bg-{bid}.log")
+            lf = open(log_path, "w", encoding="utf-8", errors="replace")
+            proc = subprocess.Popen(cmd, shell=True, cwd=cwd, env=build_env(), stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+            BG_PROCS[bid] = {"proc": proc, "log": log_path, "command": cmd, "file": lf}
+            time.sleep(0.6)
+            self._json(200, bg_info(bid, 40))
+        elif self.path == "/bg/logs":
+            bid = str(req.get("id") or "")
+            tail = int(req.get("tail", 80))
+            info = bg_info(bid, tail)
+            if not info: self._json(404, {"error": f"Surec bulunamadi: {bid}"})
+            else: self._json(200, info)
+        elif self.path == "/bg/stop":
+            bid = str(req.get("id") or "")
+            entry = BG_PROCS.get(bid)
+            if not entry:
+                self._json(404, {"error": f"Surec bulunamadi: {bid}"}); return
+            proc = entry["proc"]
+            if proc.poll() is None:
+                try: os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                except Exception: proc.terminate()
+                try: proc.wait(timeout=3)
+                except Exception:
+                    try: os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except Exception: proc.kill()
+            try: entry["file"].close()
+            except Exception: pass
+            self._json(200, bg_info(bid, 30))
+        else:
+            self._json(404, {"error": "not found"})
 
     def log_message(self, fmt, *args): pass
 
@@ -342,8 +512,9 @@ SHEOF
 chmod +x ~/start-kutu-bridge.sh && \
 cp ~/start-kutu-bridge.sh ~/.termux/boot/kutu-bridge.sh && \
 chmod +x ~/.termux/boot/kutu-bridge.sh && \
+(pkill -f kutu-bridge.py 2>/dev/null || true) && sleep 0.4 && \
 ~/start-kutu-bridge.sh && \
-echo "Kutu Termux Koprusu arka planda baslatildi ve otomatik uyandirma hazir!"
+echo "Kutu Termux Koprusu guncellendi, arka planda baslatildi ve otomatik uyandirma hazir!"
         """.trimIndent()
 
         /** Termux'ta JDK 17 + Gradle + Python + Node + Git + C/C++ kurulum komutu. */

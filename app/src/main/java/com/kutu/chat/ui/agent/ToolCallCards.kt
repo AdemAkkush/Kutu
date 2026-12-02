@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Undo
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudSync
@@ -52,6 +54,7 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Difference
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
@@ -60,12 +63,16 @@ import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Preview
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.TravelExplore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,6 +80,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -96,28 +104,39 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kutu.chat.data.api.NvidiaApi
 import com.kutu.chat.domain.agent.AgentToolRecord
 import com.kutu.chat.domain.agent.AgentTools
 import com.kutu.chat.domain.agent.ApprovalDecision
 import com.kutu.chat.domain.agent.PendingApproval
 import com.kutu.chat.domain.agent.PendingQuestion
+import com.kutu.chat.domain.agent.TodoItem
 import com.kutu.chat.domain.agent.ToolStatus
+import com.kutu.chat.domain.agent.WebPreviewData
 import com.kutu.chat.ui.theme.LocalCodeColors
 import com.kutu.chat.ui.theme.LocalDarkTheme
 import kotlinx.coroutines.delay
 
-private enum class ToolCategory { EXPLORE, FILE_EDIT, TERMINAL, GITHUB, QUESTION }
+private enum class ToolCategory { EXPLORE, FILE_EDIT, TERMINAL, GITHUB, QUESTION, TODO, PREVIEW }
 
 private fun categorizeTool(name: String): ToolCategory = when (name) {
     AgentTools.ASK_USER -> ToolCategory.QUESTION
-    AgentTools.WRITE_FILE, AgentTools.EDIT_FILE, AgentTools.DELETE_FILE, AgentTools.MOVE_FILE -> ToolCategory.FILE_EDIT
-    AgentTools.RUN_SHELL, AgentTools.TERMUX_RUN -> ToolCategory.TERMINAL
+    AgentTools.TODO_WRITE -> ToolCategory.TODO
+    AgentTools.PREVIEW_WEB -> ToolCategory.PREVIEW
+    AgentTools.WRITE_FILE, AgentTools.EDIT_FILE, AgentTools.MULTI_EDIT,
+    AgentTools.DELETE_FILE, AgentTools.MOVE_FILE, AgentTools.PROJECT_MEMORY,
+    -> ToolCategory.FILE_EDIT
+    AgentTools.RUN_SHELL, AgentTools.TERMUX_RUN,
+    AgentTools.TERMUX_BG_START, AgentTools.TERMUX_BG_LOGS, AgentTools.TERMUX_BG_STOP,
+    -> ToolCategory.TERMINAL
     AgentTools.GITHUB_STATUS, AgentTools.GITHUB_PULL, AgentTools.GITHUB_PUSH,
-    AgentTools.GITHUB_CI_STATUS, AgentTools.GITHUB_CI_LOGS, AgentTools.GITHUB_RUN_WORKFLOW,
-    AgentTools.GITHUB_ISSUES, AgentTools.GITHUB_CREATE_PR,
+    AgentTools.GITHUB_CREATE_BRANCH, AgentTools.GITHUB_CI_STATUS, AgentTools.GITHUB_CI_LOGS,
+    AgentTools.GITHUB_RUN_WORKFLOW, AgentTools.GITHUB_ISSUES, AgentTools.GITHUB_CREATE_PR,
+    AgentTools.GITHUB_PR_DIFF, AgentTools.GITHUB_DOWNLOAD_RELEASE,
     -> ToolCategory.GITHUB
     else -> ToolCategory.EXPLORE
 }
@@ -197,6 +216,12 @@ fun ToolCallList(
                         categorizeTool(record.name) == ToolCategory.QUESTION -> AnsweredQuestionCard(
                             record = record,
                         )
+                        categorizeTool(record.name) == ToolCategory.TODO -> TodoPlanCard(
+                            record = record,
+                        )
+                        categorizeTool(record.name) == ToolCategory.PREVIEW -> WebPreviewCard(
+                            record = record,
+                        )
                         awaitingApproval -> ApprovalActionCard(
                             record = record,
                             approvalDetail = pendingApproval?.detail.orEmpty(),
@@ -220,6 +245,157 @@ fun ToolCallList(
                 }
             }
         }
+    }
+}
+
+/** Canlı Görev Planı Kartı (`todo_write`) — adım ilerleme çubuğu ve işaretli görev listesi. */
+@Composable
+private fun TodoPlanCard(record: AgentToolRecord) {
+    val items = remember(record.output) {
+        runCatching { NvidiaApi.JSON.decodeFromString<List<TodoItem>>(record.output) }.getOrDefault(emptyList())
+    }
+    var expanded by remember(record.id) { mutableStateOf(true) }
+    val dark = LocalDarkTheme.current
+    val doneColor = if (dark) Color(0xFF4ADE80) else Color(0xFF16A34A)
+    val doneCount = items.count { it.status == "completed" }
+    val totalCount = items.size
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Default.Checklist, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                Text(
+                    "Görev Planı",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (totalCount > 0) {
+                    StatusChip("$doneCount/$totalCount", if (doneCount == totalCount) doneColor else MaterialTheme.colorScheme.primary)
+                }
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            if (totalCount > 0) {
+                LinearProgressIndicator(
+                    progress = { (doneCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                )
+            }
+            AnimatedVisibility(visible = expanded && items.isNotEmpty(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items.forEach { todo ->
+                        val isDone = todo.status == "completed"
+                        val isActive = todo.status == "in_progress"
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            when {
+                                isDone -> Icon(Icons.Default.CheckCircle, null, tint = doneColor, modifier = Modifier.padding(top = 1.dp).size(16.dp))
+                                isActive -> CircularProgressIndicator(modifier = Modifier.padding(top = 2.dp).size(14.dp), strokeWidth = 2.dp)
+                                else -> Icon(Icons.Default.RadioButtonUnchecked, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 1.dp).size(16.dp))
+                            }
+                            Text(
+                                todo.content,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None,
+                                color = when {
+                                    isDone -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    isActive -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Canlı Web Önizleme Kartı (`preview_web`) — dokununca tam ekran yerleşik WebView penceresini açar. */
+@Composable
+private fun WebPreviewCard(record: AgentToolRecord) {
+    val preview = remember(record.output) {
+        runCatching { NvidiaApi.JSON.decodeFromString<WebPreviewData>(record.output) }.getOrNull()
+    }
+    var openDialog by remember { mutableStateOf(false) }
+    val dark = LocalDarkTheme.current
+    val accent = if (dark) Color(0xFF38BDF8) else Color(0xFF0284C7)
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = accent.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = preview != null) { openDialog = true }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Surface(shape = CircleShape, color = accent.copy(alpha = 0.18f), modifier = Modifier.size(32.dp)) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Preview, null, tint = accent, modifier = Modifier.size(18.dp))
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    preview?.title?.ifBlank { record.summary } ?: record.summary.ifBlank { "Web Önizleme" },
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    preview?.url?.ifBlank { "Yerleşik HTML önizlemesi hazır" } ?: record.output.take(80),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (preview != null) {
+                FilledTonalButton(
+                    onClick = { openDialog = true },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Aç", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+
+    if (openDialog && preview != null) {
+        WebPreviewDialog(preview = preview, onDismiss = { openDialog = false })
     }
 }
 
@@ -1243,20 +1419,30 @@ private fun toolIcon(name: String): ImageVector = when (name) {
     AgentTools.FIND_FILES -> Icons.Default.FindInPage
     AgentTools.CODE_OUTLINE -> Icons.Default.AccountTree
     AgentTools.WEB_FETCH -> Icons.Default.Language
+    AgentTools.WEB_SEARCH -> Icons.Default.TravelExplore
     AgentTools.ASK_USER -> Icons.AutoMirrored.Filled.HelpOutline
+    AgentTools.TODO_WRITE -> Icons.Default.Checklist
+    AgentTools.PROJECT_MEMORY -> Icons.Default.MenuBook
+    AgentTools.WORKSPACE_DIFF -> Icons.Default.Difference
+    AgentTools.PREVIEW_WEB -> Icons.Default.Preview
     AgentTools.WRITE_FILE -> Icons.AutoMirrored.Filled.NoteAdd
-    AgentTools.EDIT_FILE -> Icons.Default.Edit
+    AgentTools.EDIT_FILE, AgentTools.MULTI_EDIT -> Icons.Default.Edit
     AgentTools.DELETE_FILE -> Icons.Default.DeleteOutline
     AgentTools.MOVE_FILE -> Icons.AutoMirrored.Filled.DriveFileMove
     AgentTools.RUN_SHELL -> Icons.Default.Terminal
     AgentTools.TERMUX_RUN -> Icons.Default.Build
+    AgentTools.TERMUX_BG_START -> Icons.Default.PlayArrow
+    AgentTools.TERMUX_BG_LOGS -> Icons.AutoMirrored.Filled.ReceiptLong
+    AgentTools.TERMUX_BG_STOP -> Icons.Default.Stop
     AgentTools.GITHUB_STATUS -> Icons.Default.Hub
     AgentTools.GITHUB_PULL -> Icons.Default.CloudDownload
     AgentTools.GITHUB_PUSH -> Icons.Default.CloudUpload
+    AgentTools.GITHUB_CREATE_BRANCH -> Icons.Default.AccountTree
     AgentTools.GITHUB_CI_STATUS -> Icons.Default.CloudSync
     AgentTools.GITHUB_CI_LOGS -> Icons.AutoMirrored.Filled.ReceiptLong
     AgentTools.GITHUB_RUN_WORKFLOW -> Icons.Default.PlayArrow
     AgentTools.GITHUB_ISSUES -> Icons.Default.BugReport
-    AgentTools.GITHUB_CREATE_PR -> Icons.AutoMirrored.Filled.MergeType
+    AgentTools.GITHUB_CREATE_PR, AgentTools.GITHUB_PR_DIFF -> Icons.AutoMirrored.Filled.MergeType
+    AgentTools.GITHUB_DOWNLOAD_RELEASE -> Icons.Default.CloudDownload
     else -> Icons.Default.Description
 }

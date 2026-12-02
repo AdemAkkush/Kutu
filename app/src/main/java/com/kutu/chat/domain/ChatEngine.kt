@@ -413,6 +413,11 @@ class ChatEngine(
                             }
                             text.append(event.content)
                             reasoning.append(event.reasoning)
+                            if (event.content.isNotEmpty() && text.length >= 160) {
+                                com.kutu.chat.domain.agent.OutputGuard.detectDegeneration(text.toString())?.let { reason ->
+                                    throw ApiException(reason, retriable = false)
+                                }
+                            }
                             val now = System.currentTimeMillis()
                             if (now - lastUi >= UI_THROTTLE_MS) {
                                 lastUi = now
@@ -581,6 +586,10 @@ class ChatEngine(
             val topEntries = runCatching {
                 backend.listDir("", maxDepth = 2, maxEntries = 35).map { if (it.isDir) "${it.path}/" else it.path }
             }.getOrDefault(emptyList())
+            val projectRules = runCatching {
+                val rulePath = listOf("KUTU.md", ".kutu/rules.md").firstOrNull { backend.exists(it) && !backend.isDirectory(it) }
+                if (rulePath != null) backend.readFile(rulePath, maxBytes = 12_000) else ""
+            }.getOrDefault("")
             val executor = AgentToolExecutor(
                 backend = backend,
                 checkpoints = checkpoints,
@@ -605,6 +614,7 @@ class ChatEngine(
                     githubRepo = gitLink?.fullName.orEmpty(),
                     githubBranch = gitLink?.branch.orEmpty(),
                     hasTermux = hasTermux,
+                    projectRules = projectRules,
                 )
                 return ChatMessageDto("system", baseSys + agentAppendix)
             }
@@ -619,11 +629,16 @@ class ChatEngine(
                 includeGitHub = gitLink != null,
                 includeTermux = hasTermux,
             )
+            // Kodlama ajanı araç çağrılarında düşük sıcaklık kullanmak JSON ve örnekleme çökmesini (anlamsız metni) önler.
+            val agentTemperature = settings.temperature.coerceAtMost(0.3f)
 
             for (step in 1..maxSteps) {
                 currentStep = step
                 liveStepText = ""
                 liveStepReasoning = ""
+                if (step > 3) {
+                    com.kutu.chat.domain.agent.OutputGuard.compactConversationToolResults(conversation, keepRecent = 8)
+                }
                 notice = if (step > 1) {
                     if (unlimitedSteps) "Adım $step…" else "Adım $step/$maxSteps…"
                 } else ""
@@ -643,7 +658,7 @@ class ChatEngine(
                             model = ref.model,
                             messages = conversation,
                             stream = true,
-                            temperature = settings.temperature.takeIf { sendTemperature },
+                            temperature = agentTemperature.takeIf { sendTemperature },
                             maxTokens = settings.maxTokens.takeIf { !completionTokens },
                             maxCompletionTokens = settings.maxTokens.takeIf { completionTokens },
                             tools = if (usePromptFallback) null else toolDefs,
@@ -663,6 +678,11 @@ class ChatEngine(
                                     if (!delta.function?.arguments.isNullOrEmpty()) acc.arguments.append(delta.function!!.arguments)
                                 }
                                 val rawLive = stepTextBuf.toString()
+                                if (event.content.isNotEmpty() && rawLive.length >= 160) {
+                                    com.kutu.chat.domain.agent.OutputGuard.detectDegeneration(rawLive)?.let { reason ->
+                                        throw ApiException(reason, retriable = false)
+                                    }
+                                }
                                 val tagStart = rawLive.indexOf("<tool_call>", ignoreCase = true)
                                 liveStepText = if (tagStart >= 0) rawLive.substring(0, tagStart).trimEnd() else rawLive
                                 liveStepReasoning = stepReasonBuf.toString()
