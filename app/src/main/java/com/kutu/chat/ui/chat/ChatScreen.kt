@@ -90,6 +90,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kutu.chat.data.db.MessageEntity
 import com.kutu.chat.data.db.ROLE_USER
+import com.kutu.chat.data.db.STATUS_ERROR
 import com.kutu.chat.domain.ATT_IMAGE
 import com.kutu.chat.domain.Cap
 import com.kutu.chat.domain.Capabilities
@@ -208,9 +209,11 @@ fun ChatScreen(
     var showMenu by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var showSystemPrompt by remember { mutableStateOf(false) }
+    var showClearChat by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var deletingMessage by remember { mutableStateOf<Long?>(null) }
+    var pruningAfterMessage by remember { mutableStateOf<Long?>(null) }
 
     val isGenerating = generation != null
 
@@ -404,6 +407,23 @@ fun ChatScreen(
                                     DropdownMenuItem(text = { Text("Yeniden adlandır") }, onClick = { showMenu = false; showRename = true })
                                     DropdownMenuItem(text = { Text("Bu sohbet için sistem istemi") }, onClick = { showMenu = false; showSystemPrompt = true })
                                     DropdownMenuItem(text = { Text("Sohbeti paylaş (Markdown)") }, onClick = { showMenu = false; share(vm.exportMarkdown()) })
+                                    if (!isGenerating && messages.any { it.status == STATUS_ERROR }) {
+                                        DropdownMenuItem(
+                                            text = { Text("Hatalı yanıtları temizle") },
+                                            onClick = {
+                                                showMenu = false
+                                                vm.deleteErrorMessages { count ->
+                                                    if (count > 0) scope.launch { snackbar.showSnackbar("$count hatalı yanıt temizlendi.") }
+                                                }
+                                            },
+                                        )
+                                    }
+                                    if (messages.isNotEmpty()) {
+                                        DropdownMenuItem(
+                                            text = { Text("Sohbeti temizle (mesajları sil)") },
+                                            onClick = { showMenu = false; showClearChat = true },
+                                        )
+                                    }
                                     DropdownMenuItem(text = { Text("Sohbeti sil") }, onClick = { showMenu = false; showDelete = true })
                                 }
                                 DropdownMenuItem(text = { Text("Kişiler ve şablonlar") }, onClick = { showMenu = false; onOpenPersonas() })
@@ -468,6 +488,7 @@ fun ChatScreen(
                         onPickModel = { pickerMode = PickerMode.SELECT },
                         onCompare = { pickerMode = PickerMode.COMPARE },
                         onDeleteMessage = { deletingMessage = it },
+                        onPruneAfterMessage = { pruningAfterMessage = it },
                         onUndoFeedback = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
                     )
                 }
@@ -579,6 +600,20 @@ fun ChatScreen(
             onDismiss = { showSystemPrompt = false },
         )
     }
+    if (showClearChat) {
+        ConfirmDialog(
+            title = "Sohbet temizlensin mi?",
+            message = "Bu sohbetteki tüm mesajlar ve ekler silinecek; sohbet başlığı, model seçimi ve bağlı proje klasörü korunacak.",
+            confirmText = "Temizle",
+            onConfirm = {
+                showClearChat = false
+                vm.clearCurrentChat { count ->
+                    scope.launch { snackbar.showSnackbar(if (count > 0) "$count mesaj temizlendi." else "Sohbet temizlendi.") }
+                }
+            },
+            onDismiss = { showClearChat = false },
+        )
+    }
     if (showDelete) {
         ConfirmDialog("Sohbet silinsin mi?", "Bu sohbetteki tüm mesajlar ve ekler kalıcı olarak silinir.",
             onConfirm = { vm.deleteCurrent(); showDelete = false }, onDismiss = { showDelete = false })
@@ -586,6 +621,21 @@ fun ChatScreen(
     deletingMessage?.let { id ->
         ConfirmDialog("Mesaj silinsin mi?", "Kullanıcı mesajını silerseniz hemen ardındaki yanıt da silinir.",
             onConfirm = { vm.deleteMessage(id); deletingMessage = null }, onDismiss = { deletingMessage = null })
+    }
+    pruningAfterMessage?.let { id ->
+        val afterCount = remember(messages, id) { messages.count { it.id > id } }
+        ConfirmDialog(
+            title = "Buradan sonrasını temizle?",
+            message = "Bu mesaj korunacak, ardından gelen $afterCount mesaj ve ekleri kalıcı olarak silinecek.",
+            confirmText = "Temizle",
+            onConfirm = {
+                pruningAfterMessage = null
+                vm.pruneAfterMessage(id) { count ->
+                    if (count > 0) scope.launch { snackbar.showSnackbar("$count mesaj temizlendi.") }
+                }
+            },
+            onDismiss = { pruningAfterMessage = null },
+        )
     }
     editing?.let { (id, text) ->
         TextInputDialog(
@@ -803,6 +853,7 @@ private fun MessageList(
     onPickModel: () -> Unit,
     onCompare: () -> Unit,
     onDeleteMessage: (Long) -> Unit,
+    onPruneAfterMessage: (Long) -> Unit,
     onUndoFeedback: (String) -> Unit,
 ) {
     val reversed = remember(messages) { messages.asReversed() }
@@ -855,6 +906,7 @@ private fun MessageList(
                             enabled = !isGenerating,
                             onEdit = { onEdit(m.id, m.content) },
                             onDelete = { onDeleteMessage(m.id) },
+                            onPruneAfter = if (!isLast) { { onPruneAfterMessage(m.id) } } else null,
                         )
                     } else {
                         AssistantMessage(
@@ -875,6 +927,7 @@ private fun MessageList(
                             onApproval = vm::respondApproval,
                             onAnswerQuestion = vm::answerQuestion,
                             onUndoTool = { toolId -> vm.undoToolChange(m.id, toolId, onUndoFeedback) },
+                            onPruneAfter = if (!isLast) { { onPruneAfterMessage(m.id) } } else null,
                         )
                     }
                 }

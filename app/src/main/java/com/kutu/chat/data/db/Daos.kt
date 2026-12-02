@@ -62,6 +62,21 @@ interface ChatDao {
 
     @Query("UPDATE chats SET agentAutoApprove = :autoApprove WHERE id = :id")
     suspend fun setAgentAutoApprove(id: Long, autoApprove: Boolean)
+
+    @Query("SELECT COUNT(*) FROM chats")
+    suspend fun countAll(): Int
+
+    @Query("SELECT id FROM chats")
+    suspend fun allIds(): List<Long>
+
+    @Query("SELECT id FROM chats WHERE pinned = 0")
+    suspend fun unpinnedIds(): List<Long>
+
+    @Query("SELECT id FROM chats WHERE pinned = 0 AND updatedAt < :beforeMs")
+    suspend fun olderUnpinnedIds(beforeMs: Long): List<Long>
+
+    @Query("SELECT id FROM chats WHERE id NOT IN (SELECT DISTINCT chatId FROM messages)")
+    suspend fun emptyChatIds(): List<Long>
 }
 
 @Dao
@@ -75,6 +90,9 @@ interface MessageDao {
     @Query("SELECT COUNT(*) FROM messages WHERE chatId = :chatId")
     suspend fun count(chatId: Long): Int
 
+    @Query("SELECT COUNT(*) FROM messages")
+    suspend fun countAll(): Int
+
     @Insert
     suspend fun insert(message: MessageEntity): Long
 
@@ -84,6 +102,14 @@ interface MessageDao {
     /** [fromId] ve sonrasındaki tüm mesajları siler. */
     @Query("DELETE FROM messages WHERE chatId = :chatId AND id >= :fromId")
     suspend fun deleteFrom(chatId: Long, fromId: Long)
+
+    /** [afterId] sonrasındaki tüm mesajları siler ([afterId] korunur). */
+    @Query("DELETE FROM messages WHERE chatId = :chatId AND id > :afterId")
+    suspend fun deleteAfter(chatId: Long, afterId: Long)
+
+    /** Bir sohbetteki tüm mesajları siler (sohbet kaydı ve ayarları korunur). */
+    @Query("DELETE FROM messages WHERE chatId = :chatId")
+    suspend fun deleteAllInChat(chatId: Long)
 
     @Query("SELECT * FROM messages WHERE status = $STATUS_STREAMING")
     suspend fun streaming(): List<MessageEntity>

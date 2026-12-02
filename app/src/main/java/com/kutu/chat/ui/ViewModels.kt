@@ -373,6 +373,25 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
         viewModelScope.launch { c.engine.deleteMessage(chatId, id) }
     }
 
+    fun pruneAfterMessage(id: Long, onDone: (Int) -> Unit = {}) {
+        val chatId = currentChatId.value ?: return
+        viewModelScope.launch { onDone(c.engine.pruneAfterMessage(chatId, id)) }
+    }
+
+    fun deleteErrorMessages(onDone: (Int) -> Unit = {}) {
+        val chatId = currentChatId.value ?: return
+        viewModelScope.launch { onDone(c.engine.deleteErrorMessages(chatId)) }
+    }
+
+    fun clearCurrentChat(onDone: (Int) -> Unit = {}) {
+        val chatId = currentChatId.value ?: return
+        viewModelScope.launch {
+            c.speaker.stop()
+            closeSearch()
+            onDone(c.engine.clearChat(chatId))
+        }
+    }
+
     fun switchVersion(messageId: Long, target: Int) {
         viewModelScope.launch { c.engine.switchVersion(messageId, target) }
     }
@@ -470,6 +489,29 @@ class ChatListViewModel(private val c: AppContainer) : ViewModel() {
             c.engine.deleteChat(id)
             onDeleted()
         }
+    }
+
+    fun deleteSelected(ids: Set<Long>, onDeleted: (List<Long>) -> Unit) {
+        viewModelScope.launch {
+            val removed = c.engine.deleteChats(ids)
+            onDeleted(removed)
+        }
+    }
+
+    fun deleteUnpinned(onDeleted: (List<Long>) -> Unit) {
+        viewModelScope.launch { onDeleted(c.engine.deleteUnpinnedChats()) }
+    }
+
+    fun deleteEmpty(onDeleted: (List<Long>) -> Unit) {
+        viewModelScope.launch { onDeleted(c.engine.deleteEmptyChats()) }
+    }
+
+    fun deleteOlder(days: Int = 30, onDeleted: (List<Long>) -> Unit) {
+        viewModelScope.launch { onDeleted(c.engine.deleteOlderChats(days)) }
+    }
+
+    fun deleteAll(onDeleted: (List<Long>) -> Unit) {
+        viewModelScope.launch { onDeleted(c.engine.deleteAllChats()) }
     }
 
     fun rename(id: Long, title: String) {
@@ -607,6 +649,74 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
             } finally {
                 backupBusy = false
             }
+        }
+    }
+
+    // ---- Depolama & Sohbet Temizliği ----
+
+    data class StorageStats(
+        val chatCount: Int = 0,
+        val messageCount: Int = 0,
+        val attachmentBytes: Long = 0L,
+        val checkpointBytes: Long = 0L,
+    )
+
+    var storageStats by mutableStateOf(StorageStats())
+    var cleanupBusy by mutableStateOf(false)
+    var cleanupStatus by mutableStateOf<String?>(null)
+
+    fun refreshStorageStats() {
+        viewModelScope.launch {
+            storageStats = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                StorageStats(
+                    chatCount = c.db.chatDao().countAll(),
+                    messageCount = c.db.messageDao().countAll(),
+                    attachmentBytes = c.attachments.totalBytes(),
+                    checkpointBytes = c.checkpoints.totalBytes(),
+                )
+            }
+        }
+    }
+
+    fun clearUnpinnedChats(onDeleted: (List<Long>) -> Unit) = runCleanup {
+        val removed = c.engine.deleteUnpinnedChats()
+        onDeleted(removed)
+        if (removed.isEmpty()) "Silinecek sabitlenmemiş sohbet yok." else "${removed.size} sabitlenmemiş sohbet temizlendi."
+    }
+
+    fun clearAllChats(onDeleted: (List<Long>) -> Unit) = runCleanup {
+        val removed = c.engine.deleteAllChats()
+        onDeleted(removed)
+        if (removed.isEmpty()) "Silinecek sohbet yok." else "${removed.size} sohbet kalıcı olarak silindi."
+    }
+
+    fun cleanCacheAndOrphans() = runCleanup {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val referenced = c.db.messageDao().allAttachmentJson()
+                .flatMap { Attachments.parse(it) }
+                .map { it.file }
+                .toSet()
+            val orphanFiles = c.attachments.sweepOrphans(referenced, minAgeMs = 0L)
+            val tempBytes = c.attachments.clearTempCache()
+            val chatIds = c.db.chatDao().allIds().toSet()
+            val orphanCps = c.checkpoints.pruneOrphans(chatIds)
+            if (orphanFiles == 0 && tempBytes == 0L && orphanCps == 0) {
+                "Temizlenecek sahipsiz dosya veya önbellek bulunmadı."
+            } else {
+                val kb = (tempBytes / 1024L).coerceAtLeast(if (tempBytes > 0) 1 else 0)
+                "Temizlendi: $orphanFiles sahipsiz ek, $orphanCps eski yedek, ${kb} KB önbellek."
+            }
+        }
+    }
+
+    private fun runCleanup(block: suspend () -> String) {
+        if (cleanupBusy) return
+        cleanupBusy = true
+        cleanupStatus = null
+        viewModelScope.launch {
+            cleanupStatus = runCatching { block() }.getOrElse { "Hata: ${it.message ?: it.javaClass.simpleName}" }
+            refreshStorageStats()
+            cleanupBusy = false
         }
     }
 

@@ -164,13 +164,45 @@ class AttachmentStore(private val context: Context) : AttachmentSource {
 
     fun delete(list: List<Attachment>) = list.forEach { file(it).delete() }
 
+    fun totalBytes(): Long = dir.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+
     /**
      * Hiçbir mesajın kullanmadığı (yarım kalmış / silinmiş) ek dosyalarını temizler.
      * Yeni eklenmiş / yeni içe aktarılmış dosyalara dokunmamak için yalnızca [minAgeMs]'den eski olanlar silinir.
      */
     fun sweep(referenced: Set<String>, minAgeMs: Long = 60 * 60 * 1000L) {
+        sweepOrphans(referenced, minAgeMs)
+    }
+
+    /** Sahipsiz ek dosyalarını siler ve silinen dosya sayısını döner. */
+    fun sweepOrphans(referenced: Set<String>, minAgeMs: Long = 0L): Int {
         val cutoff = System.currentTimeMillis() - minAgeMs
-        dir.listFiles()?.forEach { if (it.name !in referenced && it.lastModified() <= cutoff) it.delete() }
+        var count = 0
+        dir.listFiles()?.forEach {
+            if (it.isFile && it.name !in referenced && it.lastModified() <= cutoff) {
+                if (it.delete()) count++
+            }
+        }
+        return count
+    }
+
+    /** Kamera ve içe aktarma önbelleğindeki geçici dosyaları temizler, kazanılan bayt miktarını döner. */
+    fun clearTempCache(): Long {
+        var reclaimed = 0L
+        val camDir = File(context.cacheDir, "camera")
+        if (camDir.exists()) {
+            camDir.walkBottomUp().forEach { f ->
+                if (f.isFile) reclaimed += f.length()
+            }
+            camDir.deleteRecursively()
+        }
+        context.cacheDir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith("import-")) {
+                reclaimed += f.length()
+                f.delete()
+            }
+        }
+        return reclaimed
     }
 
     private fun displayName(uri: Uri): String? = runCatching {

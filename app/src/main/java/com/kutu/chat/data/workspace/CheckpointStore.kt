@@ -106,4 +106,21 @@ class CheckpointStore(private val rootDir: File) {
     suspend fun deleteForChat(chatId: Long) = withContext(Dispatchers.IO) {
         File(rootDir, chatId.toString()).deleteRecursively()
     }
+
+    suspend fun totalBytes(): Long = withContext(Dispatchers.IO) {
+        if (!rootDir.exists()) return@withContext 0L
+        rootDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    suspend fun pruneOrphans(existingChatIds: Set<Long>): Int = withContext(Dispatchers.IO) {
+        if (!rootDir.exists()) return@withContext 0
+        var removed = 0
+        rootDir.listFiles()?.forEach { dir ->
+            val id = dir.name.toLongOrNull()
+            if (id != null && id !in existingChatIds) {
+                if (dir.deleteRecursively()) removed++
+            }
+        }
+        removed
+    }
 }

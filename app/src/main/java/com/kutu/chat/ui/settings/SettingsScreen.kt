@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Notes
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
@@ -26,6 +27,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import com.kutu.chat.domain.Providers
 import com.kutu.chat.domain.agent.TermuxBridge
+import com.kutu.chat.ui.components.ConfirmDialog
 import com.kutu.chat.ui.components.ProviderDot
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,6 +65,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,17 +91,32 @@ import com.kutu.chat.ui.components.ModelPickerSheet
 import kotlin.math.roundToInt
 
 private enum class PickerTarget { DEFAULT, BACKGROUND }
+private enum class SettingsCleanConfirm { UNPINNED, ALL }
+
+private fun formatStorageSize(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
+    bytes >= 1024L -> "${bytes / 1024L} KB"
+    else -> "$bytes B"
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -> Unit) {
+fun SettingsScreen(
+    vm: SettingsViewModel,
+    onBack: () -> Unit,
+    onOpenMemory: () -> Unit,
+    onChatsDeleted: (List<Long>) -> Unit = {},
+) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val modelsState by vm.modelsState.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
+    LaunchedEffect(Unit) { vm.refreshStorageStats() }
+
     var picker by remember { mutableStateOf<PickerTarget?>(null) }
     var systemPrompt by remember(settings.systemPrompt) { mutableStateOf(settings.systemPrompt) }
     var editingProvider by remember { mutableStateOf<String?>(null) }
+    var cleanConfirm by remember { mutableStateOf<SettingsCleanConfirm?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) vm.exportBackup(uri)
     }
@@ -674,6 +693,45 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
                 if (vm.backupBusy) Text("İşleniyor…", style = MaterialTheme.typography.bodySmall)
                 vm.backupStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = if (it.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
             }
+            SettingsCard("Depolama ve temizlik", Icons.Default.CleaningServices) {
+                val stats = vm.storageStats
+                val filesTotal = stats.attachmentBytes + stats.checkpointBytes
+                Text(
+                    "${stats.chatCount} sohbet · ${stats.messageCount} mesaj · ${formatStorageSize(filesTotal)} ek ve yedek",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "Sohbetleri toplu temizleyebilir veya sahipsiz ek dosyaları ile geçici önbelleği silebilirsiniz. Sabitlenen sohbetler korunabilir.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        enabled = !vm.cleanupBusy && stats.chatCount > 0,
+                        onClick = { cleanConfirm = SettingsCleanConfirm.UNPINNED },
+                    ) { Text("Sabitlenmemişleri temizle") }
+                    OutlinedButton(
+                        enabled = !vm.cleanupBusy,
+                        onClick = { vm.cleanCacheAndOrphans() },
+                    ) { Text("Önbellek & sahipsizler") }
+                }
+                OutlinedButton(
+                    enabled = !vm.cleanupBusy && stats.chatCount > 0,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    onClick = { cleanConfirm = SettingsCleanConfirm.ALL },
+                ) { Text("Tüm sohbetleri sil") }
+                if (vm.cleanupBusy) Text("Temizleniyor…", style = MaterialTheme.typography.bodySmall)
+                vm.cleanupStatus?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (it.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
             SettingsCard("Görünüm", Icons.Default.Palette) {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     val items = listOf(ThemeMode.SYSTEM to "Sistem", ThemeMode.LIGHT to "Açık", ThemeMode.DARK to "Koyu")
@@ -716,6 +774,23 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
         )
     }
     editingProvider?.let { id -> ProviderDialog(id, vm, onDismiss = { editingProvider = null }) }
+    cleanConfirm?.let { mode ->
+        ConfirmDialog(
+            title = if (mode == SettingsCleanConfirm.UNPINNED) "Sabitlenmemiş sohbetler silinsin mi?" else "Tüm sohbetler silinsin mi?",
+            message = if (mode == SettingsCleanConfirm.UNPINNED) {
+                "Sabitlenmemiş tüm sohbetler, mesajları ve ekleri kalıcı olarak silinecek. Sabitlenen sohbetler korunacak."
+            } else {
+                "Sabitlenenler dahil tüm sohbetler (${vm.storageStats.chatCount} adet), mesajları ve ekleri kalıcı olarak silinecek."
+            },
+            confirmText = if (mode == SettingsCleanConfirm.UNPINNED) "Temizle" else "Tümünü sil",
+            onConfirm = {
+                cleanConfirm = null
+                if (mode == SettingsCleanConfirm.UNPINNED) vm.clearUnpinnedChats(onChatsDeleted)
+                else vm.clearAllChats(onChatsDeleted)
+            },
+            onDismiss = { cleanConfirm = null },
+        )
+    }
 }
 
 /** Bir sağlayıcının anahtarını (ve özel sunucu için adresini) düzenler; bağlantıyı sınar. */

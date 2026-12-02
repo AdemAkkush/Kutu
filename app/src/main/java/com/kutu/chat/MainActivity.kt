@@ -114,6 +114,8 @@ private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, share
                         onNewChat = { chatVm.newChat(); scope.launch { drawerState.close() } },
                         onOpenChat = { chatVm.openChat(it); scope.launch { drawerState.close() } },
                         onChatDeleted = { if (currentId == it) chatVm.newChat() },
+                        onChatsDeleted = { ids -> if (currentId != null && currentId in ids) chatVm.newChat() },
+                        onFeedback = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
                         onOpenMemory = { scope.launch { drawerState.close() }; nav.navigate("memory") },
                         onOpenPersonas = { scope.launch { drawerState.close() }; nav.navigate("personas") },
                         onOpenSettings = { scope.launch { drawerState.close() }; nav.navigate("settings") },
@@ -161,7 +163,15 @@ private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, share
         }
         composable("settings") {
             val vm: SettingsViewModel = viewModel(factory = factory)
-            SettingsScreen(vm, onBack = { nav.popBackStack() }, onOpenMemory = { nav.navigate("memory") })
+            SettingsScreen(
+                vm = vm,
+                onBack = { nav.popBackStack() },
+                onOpenMemory = { nav.navigate("memory") },
+                onChatsDeleted = { ids ->
+                    val openId = chatVm.currentChatId.value
+                    if (openId != null && openId in ids) chatVm.newChat()
+                },
+            )
         }
     }
 }

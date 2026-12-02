@@ -156,6 +156,44 @@ class ChatEngine(
         runCatching { checkpoints?.deleteForChat(chatId) }
     }
 
+    /**
+     * Mevcut sohbetteki tüm mesajları, ekleri, özeti ve geri alma kayıtlarını temizler;
+     * sohbetin başlığı, bağlı proje klasörü, seçili model ve sistem istemi korunur.
+     */
+    suspend fun clearChat(chatId: Long): Int {
+        stop(chatId)
+        val count = messages.count(chatId)
+        val files = messages.attachmentJsonOfChat(chatId).flatMap { Attachments.parse(it) }
+        messages.deleteAllInChat(chatId)
+        chats.setSummary(chatId, "", 0L)
+        chats.touch(chatId, System.currentTimeMillis())
+        attachmentStore.delete(files)
+        runCatching { checkpoints?.deleteForChat(chatId) }
+        return count
+    }
+
+    /** Birden fazla sohbeti güvenli biçimde siler (aktif üretimleri durdurur, ekleri ve yedekleri temizler). */
+    suspend fun deleteChats(chatIds: Collection<Long>): List<Long> {
+        val unique = chatIds.distinct()
+        for (id in unique) deleteChat(id)
+        return unique
+    }
+
+    /** Sabitlenmemiş tüm sohbetleri siler; sabitlenenler korunur. */
+    suspend fun deleteUnpinnedChats(): List<Long> = deleteChats(chats.unpinnedIds())
+
+    /** Hiç mesajı olmayan boş sohbetleri temizler. */
+    suspend fun deleteEmptyChats(): List<Long> = deleteChats(chats.emptyChatIds())
+
+    /** [days] günden eski (ve sabitlenmemiş) sohbetleri temizler. */
+    suspend fun deleteOlderChats(days: Int = 30): List<Long> {
+        val cutoff = System.currentTimeMillis() - days.coerceAtLeast(1) * 86_400_000L
+        return deleteChats(chats.olderUnpinnedIds(cutoff))
+    }
+
+    /** Tüm sohbetleri kalıcı olarak siler. */
+    suspend fun deleteAllChats(): List<Long> = deleteChats(chats.allIds())
+
     fun isGenerating(chatId: Long) = jobs[chatId]?.isActive == true
 
     /** Bekleyen dosya değişikliği veya shell komutu onayına kullanıcının kararını iletir. */
@@ -250,6 +288,30 @@ class ChatEngine(
         invalidateSummaryIfNeeded(chatId, doomed.minOf { it.id })
         doomed.forEach { messages.delete(it.id) }
         attachmentStore.delete(doomed.flatMap { Attachments.parse(it.attachments) })
+    }
+
+    /** [messageId] sonrasındaki tüm mesajları temizler; seçilen mesajın kendisi korunur. */
+    suspend fun pruneAfterMessage(chatId: Long, messageId: Long): Int {
+        if (isGenerating(chatId)) return 0
+        val doomed = messages.list(chatId).filter { it.id > messageId }
+        if (doomed.isEmpty()) return 0
+        invalidateSummaryIfNeeded(chatId, doomed.minOf { it.id })
+        messages.deleteAfter(chatId, messageId)
+        attachmentStore.delete(doomed.flatMap { Attachments.parse(it.attachments) })
+        chats.touch(chatId, System.currentTimeMillis())
+        return doomed.size
+    }
+
+    /** Sohbetteki hatalı (STATUS_ERROR) yanıtları tek seferde temizler. */
+    suspend fun deleteErrorMessages(chatId: Long): Int {
+        if (isGenerating(chatId)) return 0
+        val doomed = messages.list(chatId).filter { it.status == STATUS_ERROR }
+        if (doomed.isEmpty()) return 0
+        invalidateSummaryIfNeeded(chatId, doomed.minOf { it.id })
+        doomed.forEach { messages.delete(it.id) }
+        attachmentStore.delete(doomed.flatMap { Attachments.parse(it.attachments) })
+        chats.touch(chatId, System.currentTimeMillis())
+        return doomed.size
     }
 
     /** Asistan yanıtının başka bir sürümünü etkin yapar. */

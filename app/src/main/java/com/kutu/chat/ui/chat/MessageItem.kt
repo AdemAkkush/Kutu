@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
@@ -119,6 +120,7 @@ fun UserMessage(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     enabled: Boolean,
+    onPruneAfter: (() -> Unit)? = null,
 ) {
     val attachments = remember(message.attachments) { Attachments.parse(message.attachments) }
     val clipboard = LocalClipboardManager.current
@@ -159,6 +161,13 @@ fun UserMessage(
                         leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
                         onClick = { menu = false; onEdit() },
                     )
+                    if (onPruneAfter != null) {
+                        DropdownMenuItem(
+                            text = { Text("Buradan sonrasını temizle") },
+                            leadingIcon = { Icon(Icons.Default.DeleteSweep, contentDescription = null) },
+                            onClick = { menu = false; onPruneAfter() },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Sil") },
                         leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
@@ -189,6 +198,7 @@ fun AssistantMessage(
     onApproval: (ApprovalDecision) -> Unit = {},
     onAnswerQuestion: (String) -> Unit = {},
     onUndoTool: (String) -> Unit = {},
+    onPruneAfter: (() -> Unit)? = null,
 ) {
     val versionCount = remember(message.versions) { Versions.count(message) }
     var overflow by remember { mutableStateOf(false) }
@@ -332,6 +342,9 @@ fun AssistantMessage(
                         DropdownMenu(expanded = overflow, onDismissRequest = { overflow = false }) {
                             if (isLast) DropdownMenuItem(text = { Text("Başka modelle yanıtla") }, onClick = { overflow = false; onRegenerateWith() })
                             DropdownMenuItem(text = { Text("Paylaş") }, onClick = { overflow = false; onShare(split.answer) })
+                            if (onPruneAfter != null) {
+                                DropdownMenuItem(text = { Text("Buradan sonrasını temizle") }, onClick = { overflow = false; onPruneAfter() })
+                            }
                             DropdownMenuItem(text = { Text("Bu yanıtı sil") }, onClick = { overflow = false; onDelete() })
                         }
                     }
