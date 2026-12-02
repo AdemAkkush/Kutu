@@ -10,6 +10,8 @@ import com.kutu.chat.data.ModelsRepository
 import com.kutu.chat.data.SettingsStore
 import com.kutu.chat.data.api.NvidiaApi
 import com.kutu.chat.data.db.AppDatabase
+import com.kutu.chat.data.workspace.CheckpointStore
+import com.kutu.chat.data.workspace.WorkspaceManager
 import com.kutu.chat.domain.ChatEngine
 import android.content.Intent
 import androidx.core.content.ContextCompat
@@ -29,7 +31,9 @@ class AppContainer(val app: Application) {
     val api = NvidiaApi()
     val models = ModelsRepository(api, settings)
     val attachments = AttachmentStore(app)
-    val engine = ChatEngine(db, api, settings, attachments, scope)
+    val workspaces = WorkspaceManager(app)
+    val checkpoints = CheckpointStore(app)
+    val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints)
     val backup = BackupManager(db, attachments)
     val speaker by lazy { Speaker(app, settings, scope, AiSpeech(RivaTtsService(), settings)) }
 

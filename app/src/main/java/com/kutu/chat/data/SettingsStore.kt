@@ -70,6 +70,10 @@ data class AppSettings(
     val memoryProvider: String = Providers.NVIDIA,
     /** Renkleri duvar kâğıdından al (Android 12+). Kapalıyken Kutu'nun kendi renkleri kullanılır. */
     val dynamicColor: Boolean = false,
+    /** Yeni kodlama ajanı sohbetlerinde varsayılan olarak otonom mod açık başlasın mı? */
+    val agentAutoApproveDefault: Boolean = false,
+    /** Kodlama ajanının tek istekte yapabileceği en fazla araç/düşünme adımı. */
+    val agentMaxSteps: Int = 20,
 ) {
     fun keyFor(provider: String): String = if (provider == Providers.NVIDIA) apiKey else providerKeys[provider].orEmpty()
 
@@ -175,6 +179,8 @@ class SettingsStore(private val context: Context) {
             defaultProvider = prefs.getString("defaultProvider", d.defaultProvider) ?: d.defaultProvider,
             memoryProvider = prefs.getString("memoryProvider", d.memoryProvider) ?: d.memoryProvider,
             dynamicColor = prefs.getBoolean("dynamicColor", d.dynamicColor),
+            agentAutoApproveDefault = prefs.getBoolean("agentAutoApproveDefault", d.agentAutoApproveDefault),
+            agentMaxSteps = prefs.getInt("agentMaxSteps", d.agentMaxSteps).coerceIn(5, 40),
         )
     }
 
@@ -186,6 +192,8 @@ class SettingsStore(private val context: Context) {
             .putString("defaultProvider", s.defaultProvider)
             .putString("memoryProvider", s.memoryProvider)
             .putBoolean("dynamicColor", s.dynamicColor)
+            .putBoolean("agentAutoApproveDefault", s.agentAutoApproveDefault)
+            .putInt("agentMaxSteps", s.agentMaxSteps)
             .putString("baseUrl", s.baseUrl)
             .putString("defaultModel", s.defaultModel)
             .putString("memoryModel", s.memoryModel)

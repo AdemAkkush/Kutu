@@ -167,6 +167,42 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            SettingsCard("Kodlama Ajanı", Icons.Default.SmartToy) {
+                ToggleRow(
+                    "Yeni projelerde otonom mod (onay sormadan uygula)",
+                    settings.agentAutoApproveDefault,
+                ) { v -> vm.update { it.copy(agentAutoApproveDefault = v) } }
+                LabeledSlider(
+                    "Maksimum ajan adımı",
+                    "${settings.agentMaxSteps} adım",
+                    settings.agentMaxSteps.toFloat(),
+                    5f..40f,
+                    6,
+                ) { v -> vm.update { it.copy(agentMaxSteps = ((v / 5f).roundToInt() * 5).coerceIn(5, 40)) } }
+                val allFilesGranted = remember(settings) {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                        runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
+                    } else true
+                }
+                Text(
+                    if (allFilesGranted) "Tüm Dosyalara Erişim açık: harici klasörlerde doğrudan dosya yolu ve shell desteklenir."
+                    else "Tüm Dosyalara Erişim kapalı: uygulama içi projeler ve SAF klasörleri izinsiz çalışır; harici klasörlerde shell için bu izni açabilirsiniz.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !allFilesGranted) {
+                    OutlinedButton(onClick = {
+                        runCatching {
+                            context.startActivity(
+                                Intent(
+                                    android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:${context.packageName}"),
+                                ),
+                            )
+                        }
+                    }) { Text("Tüm Dosyalara Erişim iznini aç") }
+                }
+            }
             SettingsCard("Hafıza", Icons.Default.Psychology) {
                 ToggleRow("Hafızayı sohbetlerde kullan", settings.memoryEnabled) { v -> vm.update { it.copy(memoryEnabled = v) } }
                 ToggleRow("Sohbetlerden otomatik öğren", settings.autoMemory, enabled = settings.memoryEnabled) { v -> vm.update { it.copy(autoMemory = v) } }

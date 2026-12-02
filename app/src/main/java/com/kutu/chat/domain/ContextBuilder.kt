@@ -109,6 +109,13 @@ object ContextBuilder {
         val out = ArrayList<ChatMessageDto>()
         kept.forEachIndexed { index, m ->
             var text = if (m.role == ROLE_ASSISTANT) stripThinking(m.content) else m.content.trim()
+            if (m.role == ROLE_ASSISTANT && m.toolEvents.isNotBlank()) {
+                val events = com.kutu.chat.domain.agent.AgentToolEvents.parse(m.toolEvents)
+                if (events.isNotEmpty()) {
+                    val toolNote = events.joinToString("; ") { "${it.name}(${it.summary})=${it.status.name.lowercase()}" }
+                    text = if (text.isBlank()) "[Araç işlemleri: $toolNote]" else "[Araç işlemleri: $toolNote]\n\n$text"
+                }
+            }
             val images = ArrayList<String>()
             if (m.role == ROLE_USER && m.attachments.isNotBlank()) {
                 val extra = StringBuilder()

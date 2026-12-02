@@ -56,6 +56,12 @@ interface ChatDao {
 
     @Query("UPDATE chats SET summary = :summary, summarizedUpTo = :upTo WHERE id = :id")
     suspend fun setSummary(id: Long, summary: String, upTo: Long)
+
+    @Query("UPDATE chats SET workspaceUri = :uri, workspaceName = :name WHERE id = :id")
+    suspend fun setWorkspace(id: Long, uri: String, name: String)
+
+    @Query("UPDATE chats SET agentAutoApprove = :autoApprove WHERE id = :id")
+    suspend fun setAgentAutoApprove(id: Long, autoApprove: Boolean)
 }
 
 @Dao

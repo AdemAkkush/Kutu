@@ -112,9 +112,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.TextButton
@@ -123,6 +129,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import com.kutu.chat.data.workspace.WorkspaceRef
 import com.kutu.chat.domain.ModelRef
 import com.kutu.chat.domain.Providers
 import com.kutu.chat.ui.components.KutuLogo
@@ -130,6 +137,7 @@ import com.kutu.chat.ui.components.ProviderDot
 import com.kutu.chat.ui.components.describeModel
 import com.kutu.chat.ui.components.describeModels
 import com.kutu.chat.ui.theme.KutuBrand
+import com.kutu.chat.ui.workspace.WorkspacePickerSheet
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.launch
@@ -143,6 +151,13 @@ private val SUGGESTIONS = listOf(
     Suggestion(Icons.Default.Translate, "Çevir", "Şunu İngilizceye çevir:\n\n"),
 )
 
+private val AGENT_SUGGESTIONS = listOf(
+    Suggestion(Icons.Default.FolderOpen, "Projeyi incele", "Proje yapısını incele ve ana dosyaları kısaca özetle"),
+    Suggestion(Icons.Default.BugReport, "Hata bul", "Projede olası hata veya iyileştirme noktalarını tara ve raporla"),
+    Suggestion(Icons.Default.Code, "Özellik ekle", "Projeye yeni bir özellik ekle: "),
+    Suggestion(Icons.Default.Terminal, "Test / kontrol", "Dosyaları kontrol et ve varsa test veya doğrulama komutlarını çalıştır"),
+)
+
 private enum class PickerMode { SELECT, COMPARE }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -154,15 +169,19 @@ fun ChatScreen(
     onOpenSettings: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenPersonas: () -> Unit,
+    onOpenWorkspaceExplorer: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val chat by vm.chat.collectAsStateWithLifecycle()
     val messages by vm.messages.collectAsStateWithLifecycle()
     val generation by vm.generation.collectAsStateWithLifecycle()
     val settings by vm.settings.collectAsStateWithLifecycle()
     val modelsState by vm.modelsState.collectAsStateWithLifecycle()
     val activeRef by vm.activeRef.collectAsStateWithLifecycle()
+    val activeWorkspace by vm.activeWorkspace.collectAsStateWithLifecycle()
+    val activeAutoApprove by vm.activeAutoApprove.collectAsStateWithLifecycle()
     val ready by vm.ready.collectAsStateWithLifecycle()
     val personas by vm.personas.collectAsStateWithLifecycle()
     val templates by vm.templates.collectAsStateWithLifecycle()
@@ -182,6 +201,7 @@ fun ChatScreen(
     }
 
     var pickerMode by remember { mutableStateOf<PickerMode?>(null) }
+    var showWorkspacePicker by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var showRename by remember { mutableStateOf(false) }
     var showSystemPrompt by remember { mutableStateOf(false) }
@@ -197,6 +217,12 @@ fun ChatScreen(
     }
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach(vm::addDocument)
+    }
+    val pickSafFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            vm.attachSafTree(uri)
+            showWorkspacePicker = false
+        }
     }
     // Kamera açıkken sistem etkinliği yeniden oluşturabilir; dosya yolu bu yüzden kalıcı durumda tutulur.
     var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -345,6 +371,13 @@ fun ChatScreen(
                         }
                     },
                     actions = {
+                        IconButton(onClick = { showWorkspacePicker = true }) {
+                            Icon(
+                                if (activeWorkspace != null) Icons.Default.FolderOpen else Icons.Default.Folder,
+                                contentDescription = "Çalışma alanı",
+                                tint = if (activeWorkspace != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         IconButton(onClick = vm::newChat) {
                             Icon(Icons.Outlined.AddComment, contentDescription = "Yeni sohbet")
                         }
@@ -353,6 +386,16 @@ fun ChatScreen(
                                 Icon(Icons.Default.MoreVert, contentDescription = "Diğer")
                             }
                             DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(if (activeWorkspace != null) "Çalışma alanını değiştir" else "Proje klasörü bağla (Ajan)") },
+                                    onClick = { showMenu = false; showWorkspacePicker = true },
+                                )
+                                if (activeWorkspace != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Proje dosyalarını aç") },
+                                        onClick = { showMenu = false; onOpenWorkspaceExplorer() },
+                                    )
+                                }
                                 if (chat != null) {
                                     DropdownMenuItem(text = { Text("Sohbette ara") }, onClick = { showMenu = false; vm.searchOpen = true })
                                     DropdownMenuItem(text = { Text("Yeniden adlandır") }, onClick = { showMenu = false; showRename = true })
@@ -378,12 +421,24 @@ fun ChatScreen(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
+            activeWorkspace?.let { ws ->
+                WorkspaceStrip(
+                    workspace = ws,
+                    autoApprove = activeAutoApprove,
+                    onOpenExplorer = onOpenWorkspaceExplorer,
+                    onToggleAutoApprove = vm::toggleAutoApprove,
+                    onChangeWorkspace = { showWorkspacePicker = true },
+                )
+            }
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     !ready -> Unit
                     messages.isEmpty() -> EmptyState(
                         hasKey = settings.configuredProviders.isNotEmpty(),
+                        workspace = activeWorkspace,
                         onOpenSettings = onOpenSettings,
+                        onOpenWorkspacePicker = { showWorkspacePicker = true },
+                        onOpenExplorer = onOpenWorkspaceExplorer,
                         onSuggestion = { vm.input = it },
                         memoryOn = settings.memoryEnabled,
                         personas = personas,
@@ -405,6 +460,7 @@ fun ChatScreen(
                         onPickModel = { pickerMode = PickerMode.SELECT },
                         onCompare = { pickerMode = PickerMode.COMPARE },
                         onDeleteMessage = { deletingMessage = it },
+                        onUndoFeedback = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
                     )
                 }
             }
@@ -413,6 +469,7 @@ fun ChatScreen(
                 templates = templates.map { it.title to it.text },
                 generating = isGenerating,
                 activeModelName = activeRef.display,
+                workspaceName = activeWorkspace?.name,
                 visionSuggestion = visionSuggestion,
                 onSwitchModel = { vm.selectModel(ModelRef(activeRef.provider, it)) },
                 onGallery = { pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -422,6 +479,37 @@ fun ChatScreen(
                 onSend = sendMessage,
             )
         }
+    }
+
+    if (showWorkspacePicker) {
+        val internalProjects = remember(vm.workspaceRefreshTick, showWorkspacePicker) { vm.workspaces.listInternalWorkspaces() }
+        val recentWorkspaces = remember(vm.workspaceRefreshTick, showWorkspacePicker) { vm.workspaces.recentWorkspaces() }
+        val allFiles = remember(vm.workspaceRefreshTick, showWorkspacePicker) { vm.workspaces.hasAllFilesAccess() }
+        WorkspacePickerSheet(
+            currentUri = activeWorkspace?.uri.orEmpty(),
+            internalProjects = internalProjects,
+            recentWorkspaces = recentWorkspaces,
+            hasAllFilesAccess = allFiles,
+            error = vm.workspaceError,
+            onSelectWorkspace = vm::attachWorkspace,
+            onCreateInternal = vm::createAndAttachWorkspace,
+            onDeleteInternal = vm::deleteInternalWorkspace,
+            onPickSafFolder = {
+                try {
+                    pickSafFolder.launch(null)
+                } catch (e: ActivityNotFoundException) {
+                    vm.workspaceError = "Cihazda klasör seçici bulunamadı."
+                }
+            },
+            onOpenDirectPath = { path ->
+                if (vm.attachDirectPath(path)) showWorkspacePicker = false
+            },
+            onRequestAllFilesAccess = {
+                runCatching { context.startActivity(vm.workspaces.allFilesAccessIntent()) }
+            },
+            onDetach = vm::detachWorkspace,
+            onDismiss = { showWorkspacePicker = false },
+        )
     }
 
     pickerMode?.let { mode ->
@@ -474,6 +562,79 @@ fun ChatScreen(
             onConfirm = { vm.editAndResend(id, it); editing = null },
             onDismiss = { editing = null },
         )
+    }
+}
+
+@Composable
+private fun WorkspaceStrip(
+    workspace: WorkspaceRef,
+    autoApprove: Boolean,
+    onOpenExplorer: () -> Unit,
+    onToggleAutoApprove: () -> Unit,
+    onChangeWorkspace: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        shape = MaterialTheme.shapes.medium,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.weight(1f).clip(MaterialTheme.shapes.small).clickable(onClick = onChangeWorkspace).padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                Text(
+                    workspace.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = if (autoApprove) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier.clip(CircleShape).clickable(onClick = onToggleAutoApprove),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        if (autoApprove) Icons.Default.Bolt else Icons.Default.Shield,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = if (autoApprove) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        if (autoApprove) "Otonom" else "Onaylı",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (autoApprove) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenExplorer),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text("Dosyalar", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+            }
+        }
     }
 }
 
@@ -535,6 +696,7 @@ private fun MessageList(
     onPickModel: () -> Unit,
     onCompare: () -> Unit,
     onDeleteMessage: (Long) -> Unit,
+    onUndoFeedback: (String) -> Unit,
 ) {
     val reversed = remember(messages) { messages.asReversed() }
     val listState = rememberLazyListState()
@@ -603,6 +765,8 @@ private fun MessageList(
                             onDelete = { onDeleteMessage(m.id) },
                             onVersion = { vm.switchVersion(m.id, it) },
                             onContinue = vm::continueMessage,
+                            onApproval = vm::respondApproval,
+                            onUndoTool = { toolId -> vm.undoToolChange(m.id, toolId, onUndoFeedback) },
                         )
                     }
                 }
@@ -628,27 +792,31 @@ private fun greeting(hour: Int = java.util.Calendar.getInstance().get(java.util.
 @Composable
 private fun EmptyState(
     hasKey: Boolean,
+    workspace: WorkspaceRef?,
     memoryOn: Boolean,
     personas: List<PersonaDef>,
     selected: PersonaDef?,
     onOpenSettings: () -> Unit,
+    onOpenWorkspacePicker: () -> Unit,
+    onOpenExplorer: () -> Unit,
     onSuggestion: (String) -> Unit,
     onPersona: (PersonaDef) -> Unit,
     onManagePersonas: () -> Unit,
 ) {
+    val activeSuggestions = if (workspace != null) AGENT_SUGGESTIONS else SUGGESTIONS
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         KutuLogo(60.dp)
         Spacer(Modifier.height(20.dp))
-        Text(greeting(), style = MaterialTheme.typography.headlineLarge)
+        Text(if (workspace != null) workspace.name else greeting(), style = MaterialTheme.typography.headlineLarge)
         Text(
-            "Bugün ne yapalım?",
+            if (workspace != null) "Kodlama ajanı hazır — ne geliştirelim?" else "Bugün ne yapalım?",
             style = MaterialTheme.typography.headlineSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(18.dp))
         if (!hasKey) {
             Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -663,8 +831,48 @@ private fun EmptyState(
                 }
             }
         } else {
+            // Kodlama Ajanı çalışma alanı kartı
+            Surface(
+                color = if (workspace != null) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = MaterialTheme.shapes.large,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp)
+                    .clip(MaterialTheme.shapes.large)
+                    .clickable(onClick = if (workspace != null) onOpenExplorer else onOpenWorkspacePicker),
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        if (workspace != null) Icons.Default.FolderOpen else Icons.Default.Terminal,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            if (workspace != null) "Bağlı proje: ${workspace.name}" else "Kodlama Ajanı Modu",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            if (workspace != null) "Dosya okuma, düzenleme, diff onayı, geri alma ve shell etkin."
+                            else "Telefondan bir proje klasörü bağlayın; ajan dosyalarınızı doğrudan düzenlesin.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    TextButton(onClick = if (workspace != null) onOpenExplorer else onOpenWorkspacePicker) {
+                        Text(if (workspace != null) "Dosyalar" else "Proje aç")
+                    }
+                }
+            }
+
             // Öneri kartları (2 sütun)
-            SUGGESTIONS.chunked(2).forEach { row ->
+            activeSuggestions.chunked(2).forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
                     row.forEach { s ->
                         Surface(
@@ -716,6 +924,7 @@ private fun InputBar(
     templates: List<Pair<String, String>>,
     generating: Boolean,
     activeModelName: String,
+    workspaceName: String?,
     visionSuggestion: ModelMeta?,
     onSwitchModel: (String) -> Unit,
     onGallery: () -> Unit,
@@ -785,7 +994,7 @@ private fun InputBar(
                     TextField(
                         value = vm.input,
                         onValueChange = { vm.input = it },
-                        placeholder = { Text("Mesaj yaz…") },
+                        placeholder = { Text(if (workspaceName != null) "$workspaceName üzerinde görev yaz…" else "Mesaj yaz…") },
                         maxLines = 8,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         colors = TextFieldDefaults.colors(

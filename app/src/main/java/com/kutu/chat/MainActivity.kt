@@ -36,6 +36,7 @@ import com.kutu.chat.ui.chatlist.DrawerContent
 import com.kutu.chat.ui.memory.MemoryScreen
 import com.kutu.chat.ui.settings.SettingsScreen
 import com.kutu.chat.ui.theme.KutuTheme
+import com.kutu.chat.ui.workspace.WorkspaceExplorerScreen
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -126,8 +127,25 @@ private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, share
                     onOpenSettings = { nav.navigate("settings") },
                     onOpenMemory = { nav.navigate("memory") },
                     onOpenPersonas = { nav.navigate("personas") },
+                    onOpenWorkspaceExplorer = { nav.navigate("workspace") },
                 )
             }
+        }
+        composable("workspace") {
+            val ws by chatVm.activeWorkspace.collectAsStateWithLifecycle()
+            val chatId by chatVm.currentChatId.collectAsStateWithLifecycle()
+            WorkspaceExplorerScreen(
+                workspaceUri = ws?.uri.orEmpty(),
+                workspaceName = ws?.name.orEmpty(),
+                chatId = chatId ?: 0L,
+                workspaces = chatVm.workspaces,
+                checkpoints = chatVm.checkpoints,
+                onAskAgent = { refText ->
+                    chatVm.insertTemplate(refText)
+                    nav.popBackStack()
+                },
+                onBack = { nav.popBackStack() },
+            )
         }
         composable("personas") {
             val vm: PersonasViewModel = viewModel(factory = factory)

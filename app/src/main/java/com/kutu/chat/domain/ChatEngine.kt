@@ -7,6 +7,8 @@ import com.kutu.chat.data.api.ChatMessageDto
 import com.kutu.chat.data.api.ChatRequest
 import com.kutu.chat.data.api.NvidiaApi
 import com.kutu.chat.data.api.StreamEvent
+import com.kutu.chat.data.api.ToolCallDto
+import com.kutu.chat.data.api.ToolCallFunctionDto
 import com.kutu.chat.data.db.AppDatabase
 import com.kutu.chat.data.db.ChatEntity
 import com.kutu.chat.data.db.DEFAULT_CHAT_TITLE
@@ -17,8 +19,20 @@ import com.kutu.chat.data.db.ROLE_USER
 import com.kutu.chat.data.db.STATUS_DONE
 import com.kutu.chat.data.db.STATUS_ERROR
 import com.kutu.chat.data.db.STATUS_STREAMING
+import com.kutu.chat.data.workspace.CheckpointStore
+import com.kutu.chat.data.workspace.WorkspaceBackend
+import com.kutu.chat.domain.agent.AgentSystemPrompt
+import com.kutu.chat.domain.agent.AgentToolEvents
+import com.kutu.chat.domain.agent.AgentToolExecutor
+import com.kutu.chat.domain.agent.AgentToolRecord
+import com.kutu.chat.domain.agent.AgentTools
+import com.kutu.chat.domain.agent.ApprovalDecision
+import com.kutu.chat.domain.agent.PendingApproval
+import com.kutu.chat.domain.agent.PromptToolProtocol
+import com.kutu.chat.domain.agent.ToolStatus
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,6 +56,12 @@ data class Generation(
     val reasoning: String,
     /** Geçici durum bilgisi, örn. "Bağlantı koptu, yeniden deneniyor (1/3)…". */
     val notice: String = "",
+    /** Kodlama ajanının bu yanıtta yaptığı araç çağrıları. */
+    val toolEvents: List<AgentToolRecord> = emptyList(),
+    /** Kullanıcı onayı bekleyen dosya değişikliği veya shell komutu. */
+    val pendingApproval: PendingApproval? = null,
+    /** Kodlama ajanı döngü adımı (0 = normal sohbet). */
+    val agentStep: Int = 0,
 )
 
 sealed interface EngineEvent {
@@ -52,8 +72,8 @@ sealed interface EngineEvent {
 private data class VersionCarry(val json: String, val active: Int)
 
 /**
- * Sohbetin tüm "beyni": yanıt üretimi (akış), kalıcılık, otomatik başlık, uzun sohbet özetleme ve
- * uzun süreli hafıza çıkarımı. Uygulama kapsamında çalıştığı için ekran değişse de üretim sürer.
+ * Sohbetin tüm "beyni": yanıt üretimi (akış), kodlama ajanı araç döngüsü, kalıcılık, otomatik başlık,
+ * uzun sohbet özetleme ve uzun süreli hafıza çıkarımı. Uygulama kapsamında çalıştığı için ekran değişse de üretim sürer.
  */
 class ChatEngine(
     private val db: AppDatabase,
@@ -61,6 +81,8 @@ class ChatEngine(
     private val settingsStore: SettingsStore,
     private val attachmentStore: AttachmentStore,
     private val scope: CoroutineScope,
+    private val workspaceOpener: ((String) -> WorkspaceBackend)? = null,
+    private val checkpoints: CheckpointStore? = null,
 ) {
     private val chats = db.chatDao()
     private val messages = db.messageDao()
@@ -73,6 +95,7 @@ class ChatEngine(
     val events: SharedFlow<EngineEvent> = _events.asSharedFlow()
 
     private val jobs = ConcurrentHashMap<Long, Job>()
+    private val pendingApprovals = ConcurrentHashMap<Long, CompletableDeferred<ApprovalDecision>>()
 
     private val _activeJobs = MutableStateFlow(0)
     /** Çalışan üretim / arka plan işi sayısı. Sıfırdan büyükken uygulama ön plan servisiyle canlı tutulur. */
@@ -84,7 +107,7 @@ class ChatEngine(
     /** Uygulama süreci yanıt sırasında öldüyse yarım kalan mesajları düzeltir; sahipsiz ek dosyalarını siler. */
     suspend fun recoverInterrupted() {
         for (m in messages.streaming()) {
-            if (m.content.isBlank() && m.reasoning.isBlank()) {
+            if (m.content.isBlank() && m.reasoning.isBlank() && m.toolEvents.isBlank()) {
                 messages.delete(m.id)
             } else {
                 messages.update(m.copy(status = STATUS_ERROR, error = "Yanıt yarıda kesildi."))
@@ -96,10 +119,22 @@ class ChatEngine(
         }
     }
 
-    suspend fun createChat(model: String, systemPrompt: String = "", persona: String = "", provider: String = Providers.NVIDIA): Long {
+    suspend fun createChat(
+        model: String,
+        systemPrompt: String = "",
+        persona: String = "",
+        provider: String = Providers.NVIDIA,
+        workspaceUri: String = "",
+        workspaceName: String = "",
+        agentAutoApprove: Boolean = false,
+    ): Long {
         val now = System.currentTimeMillis()
         return chats.insert(
-            ChatEntity(model = model, provider = provider, systemPrompt = systemPrompt, persona = persona, createdAt = now, updatedAt = now),
+            ChatEntity(
+                model = model, provider = provider, systemPrompt = systemPrompt, persona = persona,
+                createdAt = now, updatedAt = now, workspaceUri = workspaceUri,
+                workspaceName = workspaceName, agentAutoApprove = agentAutoApprove,
+            ),
         )
     }
 
@@ -108,9 +143,34 @@ class ChatEngine(
         val files = messages.attachmentJsonOfChat(chatId).flatMap { Attachments.parse(it) }
         chats.delete(chatId)
         attachmentStore.delete(files)
+        runCatching { checkpoints?.deleteForChat(chatId) }
     }
 
     fun isGenerating(chatId: Long) = jobs[chatId]?.isActive == true
+
+    /** Bekleyen dosya değişikliği veya shell komutu onayına kullanıcının kararını iletir. */
+    fun respondApproval(chatId: Long, decision: ApprovalDecision) {
+        pendingApprovals[chatId]?.complete(decision)
+    }
+
+    /** Bir araç çağrısının dosya değişikliğini kayıtlı kontrol noktasından geri alır. */
+    suspend fun undoToolChange(chatId: Long, messageId: Long, toolCallId: String): Result<String> = runCatching {
+        val chat = chats.get(chatId) ?: error("Sohbet bulunamadı.")
+        val opener = workspaceOpener ?: error("Çalışma alanı yöneticisi kullanılamıyor.")
+        val cpStore = checkpoints ?: error("Geri alma deposu kullanılamıyor.")
+        if (chat.workspaceUri.isBlank()) error("Bu sohbette bağlı çalışma alanı yok.")
+        val msg = messages.get(messageId) ?: error("Mesaj bulunamadı.")
+        val list = AgentToolEvents.parse(msg.toolEvents).toMutableList()
+        val idx = list.indexOfFirst { it.id == toolCallId }
+        if (idx < 0) error("Araç kaydı bulunamadı.")
+        val rec = list[idx]
+        if (rec.checkpointId.isBlank()) error("Bu işlem için geri alma kaydı yok.")
+        val backend = opener(chat.workspaceUri)
+        val cp = cpStore.undo(chatId, rec.checkpointId, backend)
+        list[idx] = rec.copy(status = ToolStatus.UNDONE)
+        messages.update(msg.copy(toolEvents = AgentToolEvents.encode(list)))
+        "Geri alındı: ${cp.summary}"
+    }
 
     fun send(chatId: Long, text: String, attachments: List<Attachment> = emptyList()) {
         val clean = text.trim()
@@ -192,10 +252,13 @@ class ChatEngine(
     }
 
     fun stop(chatId: Long) {
+        pendingApprovals.remove(chatId)?.cancel()
         jobs[chatId]?.cancel()
     }
 
     fun stopAll() {
+        pendingApprovals.values.forEach { it.cancel() }
+        pendingApprovals.clear()
         jobs.values.forEach { it.cancel() }
     }
 
@@ -267,6 +330,12 @@ class ChatEngine(
             ContextBuilder.build(settings, chat, mems, baseHistory, source = attachmentStore)
         }
         val hadImages = context.any { it.images.isNotEmpty() }
+
+        // Çalışma alanı bağlıysa (ve kaldığı yerden düz devam değilse) kodlama ajanı döngüsüne geç.
+        if (chat.workspaceUri.isNotBlank() && workspaceOpener != null && resumed == null) {
+            runAgentGeneration(chat, ref, settings, context, carry, startedAt, completionTokens, sendTemperature, hadImages)
+            return
+        }
 
         var current: MessageEntity
         if (resumed != null) {
@@ -406,6 +475,404 @@ class ChatEngine(
         }
     }
 
+    /**
+     * Kodlama ajanı döngüsü: model araç çağrıları ürettikçe telefondaki çalışma alanında çalıştırır,
+     * değişikliklerde (otonom mod kapalıysa) diff önizlemesiyle kullanıcı onayı bekler ve sonucu modele geri besler.
+     */
+    private suspend fun runAgentGeneration(
+        chat: ChatEntity,
+        ref: ModelRef,
+        settings: com.kutu.chat.data.AppSettings,
+        baseContext: List<ChatMessageDto>,
+        carry: VersionCarry?,
+        startedAt: Long,
+        initialCompletionTokens: Boolean,
+        initialSendTemperature: Boolean,
+        hadImages: Boolean,
+    ) {
+        val chatId = chat.id
+        var completionTokens = initialCompletionTokens
+        var sendTemperature = initialSendTemperature
+        var firstTokenMs = 0L
+        var autoApprove = chat.agentAutoApprove
+        val maxSteps = settings.agentMaxSteps.coerceIn(5, 40)
+
+        val placeholder = MessageEntity(
+            chatId = chatId,
+            role = ROLE_ASSISTANT,
+            content = "",
+            model = ref.key,
+            status = STATUS_STREAMING,
+            createdAt = System.currentTimeMillis(),
+            versions = carry?.json.orEmpty(),
+            activeVersion = carry?.active ?: 0,
+        )
+        var current = placeholder.copy(id = messages.insert(placeholder))
+        val messageId = current.id
+
+        val fullText = StringBuilder()
+        val fullReasoning = StringBuilder()
+        val toolRecords = ArrayList<AgentToolRecord>()
+        var liveStepText = ""
+        var liveStepReasoning = ""
+        var notice = ""
+        var pendingApproval: PendingApproval? = null
+        var currentStep = 1
+        var lastUi = 0L
+        var lastDb = 0L
+
+        fun combinedText(): String = when {
+            fullText.isEmpty() -> liveStepText
+            liveStepText.isBlank() -> fullText.toString()
+            else -> fullText.toString() + "\n\n" + liveStepText
+        }
+
+        fun combinedReasoning(): String = when {
+            fullReasoning.isEmpty() -> liveStepReasoning
+            liveStepReasoning.isBlank() -> fullReasoning.toString()
+            else -> fullReasoning.toString() + "\n\n" + liveStepReasoning
+        }
+
+        fun publish() {
+            _generations.update {
+                it + (chatId to Generation(
+                    chatId = chatId,
+                    messageId = messageId,
+                    text = combinedText(),
+                    reasoning = combinedReasoning(),
+                    notice = notice,
+                    toolEvents = toolRecords.toList(),
+                    pendingApproval = pendingApproval,
+                    agentStep = currentStep,
+                ))
+            }
+        }
+        publish()
+
+        var failure: String? = null
+        try {
+            val backend = workspaceOpener!!.invoke(chat.workspaceUri)
+            val hasShell = backend.nativeDir != null
+            val topEntries = runCatching {
+                backend.listDir("", maxDepth = 2, maxEntries = 35).map { if (it.isDir) "${it.path}/" else it.path }
+            }.getOrDefault(emptyList())
+            val executor = AgentToolExecutor(backend, checkpoints, chatId)
+            var usePromptFallback = false
+
+            fun buildConversationSystem(promptFallback: Boolean): ChatMessageDto {
+                val baseSys = baseContext.firstOrNull { it.role == "system" }?.content.orEmpty()
+                val agentAppendix = AgentSystemPrompt.build(
+                    workspaceName = chat.workspaceName.ifBlank { "Proje" },
+                    rootPath = backend.rootDisplayPath,
+                    topEntries = topEntries,
+                    hasShell = hasShell,
+                    promptFallbackMode = promptFallback,
+                )
+                return ChatMessageDto("system", baseSys + agentAppendix)
+            }
+
+            val conversation = ArrayList<ChatMessageDto>().apply {
+                add(buildConversationSystem(promptFallback = false))
+                addAll(baseContext.filter { it.role != "system" })
+            }
+
+            val toolDefs = AgentTools.definitions(includeShell = hasShell)
+
+            for (step in 1..maxSteps) {
+                currentStep = step
+                liveStepText = ""
+                liveStepReasoning = ""
+                notice = if (step > 1) "Adım $step/$maxSteps…" else ""
+                publish()
+
+                var stepTextBuf = StringBuilder()
+                var stepReasonBuf = StringBuilder()
+                val callAccumulators = LinkedHashMap<Int, ToolCallAccumulator>()
+
+                var attempt = 0
+                while (true) {
+                    try {
+                        stepTextBuf = StringBuilder()
+                        stepReasonBuf = StringBuilder()
+                        callAccumulators.clear()
+                        val request = ChatRequest(
+                            model = ref.model,
+                            messages = conversation,
+                            stream = true,
+                            temperature = settings.temperature.takeIf { sendTemperature },
+                            maxTokens = settings.maxTokens.takeIf { !completionTokens },
+                            maxCompletionTokens = settings.maxTokens.takeIf { completionTokens },
+                            tools = if (usePromptFallback) null else toolDefs,
+                            toolChoice = if (usePromptFallback) null else "auto",
+                        )
+                        api.streamChat(settings, request).collect { event ->
+                            if (event is StreamEvent.Chunk) {
+                                if (notice.isNotEmpty()) notice = ""
+                                if (firstTokenMs == 0L && (event.content.isNotEmpty() || event.reasoning.isNotEmpty() || event.toolCallDeltas.isNotEmpty())) {
+                                    firstTokenMs = System.currentTimeMillis() - startedAt
+                                }
+                                if (event.content.isNotEmpty()) stepTextBuf.append(event.content)
+                                if (event.reasoning.isNotEmpty()) stepReasonBuf.append(event.reasoning)
+                                for (delta in event.toolCallDeltas) {
+                                    val acc = callAccumulators.getOrPut(delta.index) { ToolCallAccumulator() }
+                                    if (!delta.id.isNullOrBlank()) acc.id = delta.id
+                                    if (!delta.function?.name.isNullOrBlank()) acc.name.append(delta.function!!.name)
+                                    if (!delta.function?.arguments.isNullOrEmpty()) acc.arguments.append(delta.function!!.arguments)
+                                }
+                                liveStepText = stepTextBuf.toString()
+                                liveStepReasoning = stepReasonBuf.toString()
+                                val now = System.currentTimeMillis()
+                                if (now - lastUi >= UI_THROTTLE_MS) {
+                                    lastUi = now
+                                    publish()
+                                }
+                                if (now - lastDb >= DB_THROTTLE_MS) {
+                                    lastDb = now
+                                    current = current.copy(
+                                        content = combinedText(),
+                                        reasoning = combinedReasoning(),
+                                        toolEvents = AgentToolEvents.encode(toolRecords),
+                                    )
+                                    messages.update(current)
+                                }
+                            }
+                        }
+                        break
+                    } catch (e: ApiException) {
+                        val msg = e.message.orEmpty().lowercase()
+                        if (e.code == 400 && !completionTokens && "max_tokens" in msg && "max_completion_tokens" in msg) {
+                            completionTokens = true; continue
+                        }
+                        if (e.code == 400 && sendTemperature && "temperature" in msg) {
+                            sendTemperature = false; continue
+                        }
+                        if (e.code in setOf(400, 422) && !usePromptFallback && ("tool" in msg || "function" in msg || "unsupported" in msg)) {
+                            usePromptFallback = true
+                            conversation[0] = buildConversationSystem(promptFallback = true)
+                            notice = "Model yerel araç çağrısını desteklemiyor; uyumlu kipte devam ediliyor…"
+                            publish()
+                            continue
+                        }
+                        if (!e.retriable || attempt >= retryDelaysMs.size) throw e
+                        val wait = retryDelaysMs[attempt]
+                        attempt++
+                        notice = "Bağlantı koptu, yeniden deneniyor ($attempt/${retryDelaysMs.size})…"
+                        publish()
+                        delay(wait)
+                    }
+                }
+
+                val rawStepText = stepTextBuf.toString()
+                val rawStepReason = stepReasonBuf.toString()
+                val nativeCalls = callAccumulators.entries.sortedBy { it.key }.mapIndexedNotNull { idx, (_, acc) ->
+                    val fnName = acc.name.toString().trim()
+                    if (fnName.isEmpty()) null
+                    else ToolCallDto(
+                        id = acc.id.ifBlank { "call_${step}_$idx" },
+                        function = ToolCallFunctionDto(fnName, acc.arguments.toString()),
+                    )
+                }
+
+                val calls: List<ToolCallDto>
+                val visibleStepText: String
+                if (nativeCalls.isNotEmpty()) {
+                    calls = nativeCalls
+                    visibleStepText = rawStepText.trim()
+                } else {
+                    val parsed = PromptToolProtocol.parse(rawStepText, step)
+                    calls = parsed.calls
+                    visibleStepText = parsed.cleanedText
+                }
+
+                if (visibleStepText.isNotBlank()) {
+                    if (fullText.isNotEmpty()) fullText.append("\n\n")
+                    fullText.append(visibleStepText)
+                }
+                if (rawStepReason.isNotBlank()) {
+                    if (fullReasoning.isNotEmpty()) fullReasoning.append("\n\n")
+                    fullReasoning.append(rawStepReason)
+                }
+                liveStepText = ""
+                liveStepReasoning = ""
+
+                if (calls.isEmpty()) {
+                    publish()
+                    break
+                }
+
+                // Asistanın araç çağırma turunu konuşmaya ekle.
+                if (nativeCalls.isNotEmpty()) {
+                    conversation.add(ChatMessageDto(role = "assistant", content = visibleStepText, toolCalls = calls))
+                } else {
+                    conversation.add(ChatMessageDto(role = "assistant", content = rawStepText))
+                }
+
+                for (call in calls) {
+                    val tStart = System.currentTimeMillis()
+                    val prepared = executor.prepare(call.id, call.function.name, call.function.arguments)
+                    val recordIdx = toolRecords.size
+                    toolRecords.add(
+                        AgentToolRecord(
+                            id = call.id,
+                            name = call.function.name,
+                            summary = prepared.summary,
+                            argumentsJson = call.function.arguments,
+                            status = ToolStatus.RUNNING,
+                            diff = prepared.diff,
+                            addedLines = prepared.addedLines,
+                            removedLines = prepared.removedLines,
+                        ),
+                    )
+                    notice = "${AgentTools.displayTitle(call.function.name)}: ${prepared.summary}"
+                    publish()
+
+                    // Onay gereken değişiklik veya shell komutu: otonom mod kapalıysa kullanıcı kararını bekle.
+                    var rejected = false
+                    if (prepared.preError == null && prepared.mutating && !autoApprove) {
+                        toolRecords[recordIdx] = toolRecords[recordIdx].copy(status = ToolStatus.AWAITING_APPROVAL)
+                        pendingApproval = PendingApproval(
+                            toolCallId = call.id,
+                            toolName = call.function.name,
+                            summary = prepared.summary,
+                            detail = prepared.detail,
+                            diff = prepared.diff,
+                            addedLines = prepared.addedLines,
+                            removedLines = prepared.removedLines,
+                        )
+                        notice = "Onayınız bekleniyor: ${prepared.summary}"
+                        publish()
+
+                        val gate = CompletableDeferred<ApprovalDecision>()
+                        pendingApprovals[chatId] = gate
+                        val decision = try {
+                            gate.await()
+                        } finally {
+                            pendingApprovals.remove(chatId, gate)
+                            pendingApproval = null
+                        }
+                        when (decision) {
+                            ApprovalDecision.APPROVE -> Unit
+                            ApprovalDecision.APPROVE_AND_AUTO -> {
+                                autoApprove = true
+                                chats.setAgentAutoApprove(chatId, true)
+                            }
+                            ApprovalDecision.REJECT -> rejected = true
+                        }
+                    }
+
+                    val toolModelOutput: String
+                    if (rejected) {
+                        toolRecords[recordIdx] = toolRecords[recordIdx].copy(
+                            status = ToolStatus.REJECTED,
+                            output = "Kullanıcı tarafından reddedildi.",
+                            durationMs = System.currentTimeMillis() - tStart,
+                        )
+                        toolModelOutput = "Kullanıcı bu işlemi reddetti. Başka bir yaklaşım önerin veya nasıl devam etmek istediğini sorun."
+                    } else {
+                        toolRecords[recordIdx] = toolRecords[recordIdx].copy(status = ToolStatus.RUNNING)
+                        notice = "${AgentTools.displayTitle(call.function.name)} çalışıyor…"
+                        publish()
+                        val res = executor.execute(prepared)
+                        toolRecords[recordIdx] = toolRecords[recordIdx].copy(
+                            status = if (res.ok) ToolStatus.COMPLETED else ToolStatus.ERROR,
+                            diff = res.diff,
+                            addedLines = res.addedLines,
+                            removedLines = res.removedLines,
+                            output = res.displayOutput,
+                            checkpointId = res.checkpointId,
+                            durationMs = System.currentTimeMillis() - tStart,
+                        )
+                        toolModelOutput = res.modelOutput
+                    }
+
+                    if (nativeCalls.isNotEmpty()) {
+                        conversation.add(
+                            ChatMessageDto(
+                                role = "tool",
+                                content = toolModelOutput,
+                                toolCallId = call.id,
+                                name = call.function.name,
+                            ),
+                        )
+                    } else {
+                        conversation.add(
+                            ChatMessageDto(
+                                role = "user",
+                                content = PromptToolProtocol.formatToolResult(call, toolModelOutput),
+                            ),
+                        )
+                    }
+
+                    current = current.copy(
+                        content = fullText.toString(),
+                        reasoning = fullReasoning.toString(),
+                        toolEvents = AgentToolEvents.encode(toolRecords),
+                    )
+                    messages.update(current)
+                    publish()
+                }
+
+                if (step == maxSteps) {
+                    if (fullText.isNotEmpty()) fullText.append("\n\n")
+                    fullText.append("_Maksimum adım sınırına ($maxSteps) ulaşıldı. Devam etmemi isterseniz “Devam et” yazabilirsiniz._")
+                }
+            }
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                pendingApprovals.remove(chatId)?.cancel()
+                val settled = toolRecords.map {
+                    if (it.status == ToolStatus.RUNNING || it.status == ToolStatus.AWAITING_APPROVAL) {
+                        it.copy(status = ToolStatus.REJECTED, output = it.output.ifBlank { "Durduruldu." })
+                    } else it
+                }
+                current = current.copy(toolEvents = AgentToolEvents.encode(settled))
+                finish(chatId, current, combinedText(), combinedReasoning(), error = null)
+                _generations.update { it - chatId }
+            }
+            throw e
+        } catch (e: ApiException) {
+            failure = e.message ?: "Bilinmeyen hata"
+            markUnavailableIfGone(e, ref.key)
+        } catch (e: Exception) {
+            failure = "Ajan hatası: ${e.message ?: e.javaClass.simpleName}"
+        }
+
+        var finalText = combinedText()
+        val finalReasoning = combinedReasoning()
+        if (failure == null) {
+            val split = splitThinking(finalText, finalReasoning)
+            when {
+                finalText.isBlank() && finalReasoning.isBlank() && toolRecords.isEmpty() ->
+                    failure = "Model boş yanıt döndürdü. Başka bir model deneyin ya da tekrar üretin."
+                split.answer.isBlank() && toolRecords.isNotEmpty() ->
+                    finalText = "İşlemler tamamlandı (${toolRecords.size} araç çağrısı)."
+                split.answer.isBlank() && toolRecords.isEmpty() ->
+                    failure = "Model yalnızca düşündü ve cevaba geçemedi (token sınırı dolmuş olabilir). " +
+                        "Ayarlar'dan maksimum yanıt uzunluğunu artırın ya da düşünmeyen bir model seçin."
+            }
+        }
+        current = current.copy(
+            durationMs = System.currentTimeMillis() - startedAt,
+            firstTokenMs = firstTokenMs,
+            toolEvents = AgentToolEvents.encode(toolRecords),
+        )
+        finish(chatId, current, finalText, finalReasoning, failure)
+        _generations.update { it - chatId }
+
+        if (failure == null && hadImages && ref.key !in settings.visionConfirmed) {
+            settingsStore.update { it.copy(visionConfirmed = it.visionConfirmed + ref.key, visionRejected = it.visionRejected - ref.key) }
+        }
+        if (failure == null) {
+            tracked { postProcess(chatId) }
+        }
+    }
+
+    private class ToolCallAccumulator {
+        var id: String = ""
+        val name = StringBuilder()
+        val arguments = StringBuilder()
+    }
+
     /** Arka plan işi çalıştığı sürece [activeJobs] > 0 olur; ön plan servisi buna göre açık kalır. */
     private fun tracked(block: suspend () -> Unit) {
         _activeJobs.update { it + 1 }
@@ -413,7 +880,7 @@ class ChatEngine(
     }
 
     private suspend fun finish(chatId: Long, base: MessageEntity, text: String, reasoning: String, error: String?) {
-        if (error == null && text.isBlank() && reasoning.isBlank()) {
+        if (error == null && text.isBlank() && reasoning.isBlank() && base.toolEvents.isBlank()) {
             val versions = Versions.parse(base.versions)
             if (versions.size > 1) {
                 // Boş kalan yeni sürümü at, önceki sürüme dön.

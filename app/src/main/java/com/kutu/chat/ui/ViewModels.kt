@@ -29,6 +29,11 @@ import com.kutu.chat.domain.ModelRef
 import com.kutu.chat.domain.Providers
 import com.kutu.chat.domain.Generation
 import com.kutu.chat.domain.splitThinking
+import com.kutu.chat.data.workspace.ProjectTemplate
+import com.kutu.chat.data.workspace.WorkspaceManager
+import com.kutu.chat.data.workspace.WorkspaceRef
+import com.kutu.chat.data.workspace.CheckpointStore
+import com.kutu.chat.domain.agent.ApprovalDecision
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
@@ -50,10 +55,19 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     private val chatDao = c.db.chatDao()
     private val messageDao = c.db.messageDao()
 
+    val workspaces: WorkspaceManager get() = c.workspaces
+    val checkpoints: CheckpointStore get() = c.checkpoints
+
     /** null = henüz oluşturulmamış yeni sohbet (ilk mesajda oluşturulur). */
     val currentChatId = MutableStateFlow<Long?>(null)
     val ready = MutableStateFlow(false)
     private val pendingModel = MutableStateFlow<ModelRef?>(null)
+
+    /** Henüz oluşturulmamış yeni sohbet için seçili çalışma alanı ve otonom mod. */
+    val pendingWorkspace = MutableStateFlow<WorkspaceRef?>(null)
+    val pendingAutoApprove = MutableStateFlow(false)
+    var workspaceError by mutableStateOf<String?>(null)
+    var workspaceRefreshTick by mutableStateOf(0)
 
     var input by mutableStateOf("")
 
@@ -89,6 +103,21 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
         id?.let { map[it] }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    /** Geçerli sohbetin (ya da oluşturulacak yeni sohbetin) çalışma alanı. */
+    val activeWorkspace: StateFlow<WorkspaceRef?> = combine(chat, pendingWorkspace) { ch, pending ->
+        when {
+            ch != null && ch.workspaceUri.isNotBlank() ->
+                WorkspaceRef(ch.workspaceUri, ch.workspaceName.ifBlank { "Proje" }, c.workspaces.kindOf(ch.workspaceUri))
+            ch == null -> pending
+            else -> null
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** Geçerli sohbetin (ya da yeni sohbetin) otonom mod durumu. */
+    val activeAutoApprove: StateFlow<Boolean> = combine(chat, pendingAutoApprove) { ch, pending ->
+        ch?.agentAutoApprove ?: pending
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     /** Geçerli sohbetin (ya da oluşturulacak yeni sohbetin) sağlayıcısı + modeli. */
     val activeRef: StateFlow<ModelRef> = combine(chat, pendingModel, pendingPersona, c.settings.settings) { chat, picked, persona, s ->
         chat?.let { ModelRef(it.provider, it.model) } ?: picked
@@ -109,6 +138,7 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
             val last = c.settings.settings.value.lastChatId
             val existing = if (last > 0) chatDao.get(last) else null
             currentChatId.value = (existing ?: chatDao.latest())?.id
+            pendingAutoApprove.value = c.settings.settings.value.agentAutoApproveDefault
             ready.value = true
         }
         // API anahtarı girilince/değişince model listesini (ve çalışan varsayılanları) otomatik yenile.
@@ -129,6 +159,9 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
         currentChatId.value = null
         pendingModel.value = null
         pendingPersona.value = null
+        pendingWorkspace.value = null
+        pendingAutoApprove.value = c.settings.settings.value.agentAutoApproveDefault
+        workspaceError = null
         discardPending()
         closeSearch()
         input = ""
@@ -145,8 +178,77 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     fun openChat(id: Long) {
         discardPending()
         closeSearch()
+        workspaceError = null
         currentChatId.value = id
         c.settings.update { it.copy(lastChatId = id) }
+    }
+
+    // ---- Çalışma alanı ve Kodlama Ajanı ----
+
+    fun attachWorkspace(ref: WorkspaceRef) {
+        workspaceError = null
+        c.workspaces.rememberRecent(ref)
+        val id = currentChatId.value
+        if (id == null) {
+            pendingWorkspace.value = ref
+        } else {
+            viewModelScope.launch { chatDao.setWorkspace(id, ref.uri, ref.name) }
+        }
+        workspaceRefreshTick++
+    }
+
+    fun detachWorkspace() {
+        workspaceError = null
+        val id = currentChatId.value
+        if (id == null) {
+            pendingWorkspace.value = null
+        } else {
+            viewModelScope.launch { chatDao.setWorkspace(id, "", "") }
+        }
+    }
+
+    fun createAndAttachWorkspace(name: String, template: ProjectTemplate) {
+        runCatching { c.workspaces.createInternalWorkspace(name, template) }
+            .onSuccess { attachWorkspace(it) }
+            .onFailure { workspaceError = it.message ?: "Proje oluşturulamadı." }
+    }
+
+    fun deleteInternalWorkspace(ref: WorkspaceRef) {
+        c.workspaces.deleteInternalWorkspace(ref.uri)
+        workspaceRefreshTick++
+    }
+
+    fun attachSafTree(treeUri: Uri) {
+        runCatching { c.workspaces.registerSafTree(treeUri) }
+            .onSuccess { attachWorkspace(it) }
+            .onFailure { workspaceError = it.message ?: "Klasör bağlanamadı." }
+    }
+
+    fun attachDirectPath(path: String): Boolean {
+        return runCatching { c.workspaces.registerDirectPath(path) }
+            .onSuccess { attachWorkspace(it) }
+            .onFailure { workspaceError = it.message ?: "Klasör bulunamadı." }
+            .isSuccess
+    }
+
+    fun toggleAutoApprove() {
+        val next = !activeAutoApprove.value
+        val id = currentChatId.value
+        if (id == null) pendingAutoApprove.value = next
+        else viewModelScope.launch { chatDao.setAgentAutoApprove(id, next) }
+    }
+
+    fun respondApproval(decision: ApprovalDecision) {
+        val id = currentChatId.value ?: return
+        c.engine.respondApproval(id, decision)
+    }
+
+    fun undoToolChange(messageId: Long, toolCallId: String, onResult: (String) -> Unit) {
+        val id = currentChatId.value ?: return
+        viewModelScope.launch {
+            val res = c.engine.undoToolChange(id, messageId, toolCallId)
+            onResult(res.getOrElse { "Geri alınamadı: ${it.message}" })
+        }
     }
 
     fun send() {
@@ -160,10 +262,20 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
             val id = currentChatId.value ?: run {
                 val persona = pendingPersona.value
                 val ref = activeRef.value
-                c.engine.createChat(ref.model, persona?.systemPrompt.orEmpty(), persona?.label.orEmpty(), ref.provider)
+                val ws = pendingWorkspace.value
+                c.engine.createChat(
+                    model = ref.model,
+                    systemPrompt = persona?.systemPrompt.orEmpty(),
+                    persona = persona?.label.orEmpty(),
+                    provider = ref.provider,
+                    workspaceUri = ws?.uri.orEmpty(),
+                    workspaceName = ws?.name.orEmpty(),
+                    agentAutoApprove = pendingAutoApprove.value,
+                )
             }.also {
                 currentChatId.value = it
                 pendingPersona.value = null
+                pendingWorkspace.value = null
                 c.settings.update { s -> s.copy(lastChatId = it) }
             }
             c.engine.send(id, text, files)

@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ChatEntity::class, MessageEntity::class, MemoryEntity::class, PersonaEntity::class, TemplateEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -22,8 +22,18 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         fun create(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "kutu.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
+
+        /** v3 → v4: kodlama ajanı çalışma alanı ve araç çağrısı geçmişi. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `chats` ADD COLUMN `workspaceUri` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `chats` ADD COLUMN `workspaceName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `chats` ADD COLUMN `agentAutoApprove` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `messages` ADD COLUMN `toolEvents` TEXT NOT NULL DEFAULT ''")
+            }
+        }
 
         /** v2 → v3: sohbet başına sağlayıcı; yanıt süresi istatistikleri. */
         val MIGRATION_2_3 = object : Migration(2, 3) {

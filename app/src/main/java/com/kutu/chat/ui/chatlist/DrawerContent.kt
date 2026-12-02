@@ -99,7 +99,7 @@ fun DrawerContent(
                 KutuLogo(40.dp)
                 Column {
                     Text("Kutu", style = MaterialTheme.typography.titleLarge)
-                    Text("Yapay zekâ sohbet", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Kodlama ajanı & sohbet", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
@@ -218,14 +218,24 @@ private fun ChatRow(
             Icon(Icons.Default.PushPin, contentDescription = "Sabit", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
             Box(modifier = Modifier.size(6.dp))
         }
-        Text(
-            chat.title,
-            style = MaterialTheme.typography.bodyLarge,
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(vertical = 12.dp),
-        )
+        Column(modifier = Modifier.weight(1f).padding(vertical = 10.dp)) {
+            Text(
+                chat.title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (chat.workspaceUri.isNotBlank()) {
+                Text(
+                    "📁 ${chat.workspaceName.ifBlank { "Proje" }}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         Box {
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreHoriz, contentDescription = "Seçenekler", tint = fg.copy(alpha = 0.6f), modifier = Modifier.size(20.dp)) }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {

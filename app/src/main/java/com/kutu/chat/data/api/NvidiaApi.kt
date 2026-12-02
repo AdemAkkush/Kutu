@@ -206,9 +206,10 @@ class NvidiaApi(
             val choice = chunk.choices.firstOrNull() ?: return null
             val content = choice.delta?.content.orEmpty()
             val reasoning = choice.delta?.reasoningContent ?: choice.delta?.reasoning.orEmpty()
+            val toolCalls = choice.delta?.toolCalls.orEmpty()
             val finish = !choice.finishReason.isNullOrEmpty()
-            if (content.isEmpty() && reasoning.isEmpty() && !finish) return null
-            return StreamEvent.Chunk(content, reasoning, finish)
+            if (content.isEmpty() && reasoning.isEmpty() && toolCalls.isEmpty() && !finish) return null
+            return StreamEvent.Chunk(content, reasoning, finish, toolCalls, choice.finishReason)
         }
 
         private fun networkError(e: IOException) = when (e) {

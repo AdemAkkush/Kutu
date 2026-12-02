@@ -62,7 +62,10 @@ import com.kutu.chat.domain.Generation
 import com.kutu.chat.domain.ModelRef
 import com.kutu.chat.domain.Providers
 import com.kutu.chat.domain.Versions
+import com.kutu.chat.domain.agent.AgentToolEvents
+import com.kutu.chat.domain.agent.ApprovalDecision
 import com.kutu.chat.domain.splitThinking
+import com.kutu.chat.ui.agent.ToolCallList
 import com.kutu.chat.ui.components.AttachmentStrip
 import com.kutu.chat.ui.components.KutuLogo
 import com.kutu.chat.ui.components.MarkdownView
@@ -145,6 +148,8 @@ fun AssistantMessage(
     onDelete: () -> Unit,
     onVersion: (Int) -> Unit,
     onContinue: () -> Unit,
+    onApproval: (ApprovalDecision) -> Unit = {},
+    onUndoTool: (String) -> Unit = {},
 ) {
     val versionCount = remember(message.versions) { Versions.count(message) }
     var overflow by remember { mutableStateOf(false) }
@@ -152,8 +157,10 @@ fun AssistantMessage(
     val streaming = generation != null && generation.messageId == message.id
     val rawText = if (streaming) generation!!.text else message.content
     val reasoning = if (streaming) generation!!.reasoning else message.reasoning
+    val toolEvents = if (streaming) generation!!.toolEvents else remember(message.toolEvents) { AgentToolEvents.parse(message.toolEvents) }
+    val pendingApproval = if (streaming) generation!!.pendingApproval else null
     val split = remember(rawText, reasoning) { splitThinking(rawText, reasoning) }
-    val waiting = streaming && split.answer.isBlank() && split.thinking.isBlank()
+    val waiting = streaming && split.answer.isBlank() && split.thinking.isBlank() && toolEvents.isEmpty()
     val ref = remember(message.model) { ModelRef.parse(message.model) }
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -179,6 +186,16 @@ fun AssistantMessage(
 
         if (split.thinking.isNotBlank()) {
             ThinkingBlock(split.thinking, active = streaming && split.answer.isBlank())
+        }
+
+        if (toolEvents.isNotEmpty()) {
+            ToolCallList(
+                events = toolEvents,
+                pendingApproval = pendingApproval,
+                canUndo = canEdit && !streaming,
+                onApproval = onApproval,
+                onUndo = onUndoTool,
+            )
         }
 
         if (streaming && generation!!.notice.isNotBlank()) {

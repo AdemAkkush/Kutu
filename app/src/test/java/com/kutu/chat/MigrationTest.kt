@@ -48,4 +48,25 @@ class MigrationTest {
         db.execSQL("INSERT INTO personas (name,emoji,systemPrompt,model,createdAt) VALUES ('a','b','c','d',1)")
         db.execSQL("INSERT INTO templates (title,text,createdAt) VALUES ('a','b',1)")
     }
+
+    @Test fun migrate3To4AddsWorkspaceAndToolEventsColumns() {
+        helper.createDatabase("migtest34", 3).apply {
+            execSQL("INSERT INTO chats (id,title,titleLocked,model,systemPrompt,summary,summarizedUpTo,pinned,createdAt,updatedAt,persona,provider) VALUES (9,'Sohbet',1,'m','','',0,0,10,20,'','openai')")
+            execSQL("INSERT INTO messages (id,chatId,role,content,reasoning,model,status,error,createdAt,attachments,versions,activeVersion,durationMs,firstTokenMs) VALUES (2,9,'assistant','selam','','openai:m',0,'',11,'','',0,500,120)")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate("migtest34", 4, true, AppDatabase.MIGRATION_3_4)
+        db.query("SELECT workspaceUri, workspaceName, agentAutoApprove, provider FROM chats WHERE id = 9").use {
+            it.moveToFirst()
+            assertEquals("", it.getString(0))
+            assertEquals("", it.getString(1))
+            assertEquals(0, it.getInt(2))
+            assertEquals("openai", it.getString(3))
+        }
+        db.query("SELECT content, toolEvents FROM messages WHERE id = 2").use {
+            it.moveToFirst()
+            assertEquals("selam", it.getString(0))
+            assertEquals("", it.getString(1))
+        }
+    }
 }

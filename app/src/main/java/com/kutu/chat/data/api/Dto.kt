@@ -18,12 +18,60 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
+@Serializable
+data class ToolDefinition(
+    val type: String = "function",
+    val function: ToolFunctionDef,
+)
+
+@Serializable
+data class ToolFunctionDef(
+    val name: String,
+    val description: String,
+    val parameters: JsonObject,
+)
+
+@Serializable
+data class ToolCallDto(
+    val id: String,
+    val type: String = "function",
+    val function: ToolCallFunctionDto,
+)
+
+@Serializable
+data class ToolCallFunctionDto(
+    val name: String,
+    val arguments: String,
+)
+
+@Serializable
+data class ToolCallDelta(
+    val index: Int = 0,
+    val id: String? = null,
+    val type: String? = null,
+    val function: ToolCallFunctionDelta? = null,
+)
+
+@Serializable
+data class ToolCallFunctionDelta(
+    val name: String? = null,
+    val arguments: String? = null,
+)
+
 /**
  * [images] doluysa OpenAI uyumlu çok kipli biçimde gönderilir:
  * `content: [{type:text,…},{type:image_url,image_url:{url:"data:image/jpeg;base64,…"}}]`.
+ * [toolCalls] doluysa asistan araç çağrısı, [toolCallId] doluysa araç sonucu (`role = "tool"`) olarak gönderilir.
  */
 @Serializable(with = ChatMessageSerializer::class)
-data class ChatMessageDto(val role: String, val content: String, val images: List<String> = emptyList())
+data class ChatMessageDto(
+    val role: String,
+    val content: String,
+    val images: List<String> = emptyList(),
+    val toolCalls: List<ToolCallDto> = emptyList(),
+    val toolCallId: String? = null,
+    val name: String? = null,
+)
 
 object ChatMessageSerializer : KSerializer<ChatMessageDto> {
     override val descriptor: SerialDescriptor = buildClassSerialDescriptor("com.kutu.chat.ChatMessage")
@@ -33,8 +81,16 @@ object ChatMessageSerializer : KSerializer<ChatMessageDto> {
         json.encodeJsonElement(
             buildJsonObject {
                 put("role", value.role)
+                if (value.toolCallId != null) {
+                    put("tool_call_id", value.toolCallId)
+                    if (!value.name.isNullOrBlank()) put("name", value.name)
+                }
                 if (value.images.isEmpty()) {
-                    put("content", value.content)
+                    if (value.toolCalls.isEmpty() || value.content.isNotEmpty()) {
+                        put("content", value.content)
+                    } else {
+                        put("content", kotlinx.serialization.json.JsonNull)
+                    }
                 } else {
                     put(
                         "content",
@@ -51,6 +107,28 @@ object ChatMessageSerializer : KSerializer<ChatMessageDto> {
                         },
                     )
                 }
+                if (value.toolCalls.isNotEmpty()) {
+                    put(
+                        "tool_calls",
+                        buildJsonArray {
+                            value.toolCalls.forEach { tc ->
+                                add(
+                                    buildJsonObject {
+                                        put("id", tc.id)
+                                        put("type", tc.type)
+                                        put(
+                                            "function",
+                                            buildJsonObject {
+                                                put("name", tc.function.name)
+                                                put("arguments", tc.function.arguments)
+                                            },
+                                        )
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
             },
         )
     }
@@ -60,10 +138,12 @@ object ChatMessageSerializer : KSerializer<ChatMessageDto> {
         val role = obj["role"]?.jsonPrimitive?.content.orEmpty()
         val content = when (val c = obj["content"]) {
             is JsonArray -> c.mapNotNull { (it as? JsonObject)?.get("text")?.jsonPrimitive?.content }.joinToString("\n")
-            is JsonPrimitive -> c.content
+            is JsonPrimitive -> if (c.isString) c.content else ""
             else -> ""
         }
-        return ChatMessageDto(role, content)
+        val toolCallId = (obj["tool_call_id"] as? JsonPrimitive)?.content
+        val name = (obj["name"] as? JsonPrimitive)?.content
+        return ChatMessageDto(role, content, toolCallId = toolCallId, name = name)
     }
 }
 
@@ -76,6 +156,8 @@ data class ChatRequest(
     @SerialName("max_tokens") val maxTokens: Int? = null,
     /** Bazı sağlayıcılar (OpenAI'nin yeni modelleri) `max_tokens` yerine bunu ister. */
     @SerialName("max_completion_tokens") val maxCompletionTokens: Int? = null,
+    val tools: List<ToolDefinition>? = null,
+    @SerialName("tool_choice") val toolChoice: String? = null,
 )
 
 @Serializable
@@ -92,6 +174,7 @@ data class Delta(
     val content: String? = null,
     @SerialName("reasoning_content") val reasoningContent: String? = null,
     val reasoning: String? = null,
+    @SerialName("tool_calls") val toolCalls: List<ToolCallDelta>? = null,
 )
 
 @Serializable
@@ -111,7 +194,13 @@ data class ModelInfo(val id: String)
 
 sealed interface StreamEvent {
     /** [finish]: sunucu bu parçada yanıtın bittiğini bildirdi (finish_reason). */
-    data class Chunk(val content: String, val reasoning: String, val finish: Boolean = false) : StreamEvent
+    data class Chunk(
+        val content: String,
+        val reasoning: String,
+        val finish: Boolean = false,
+        val toolCallDeltas: List<ToolCallDelta> = emptyList(),
+        val finishReason: String? = null,
+    ) : StreamEvent
     data object Done : StreamEvent
 }
 

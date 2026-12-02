@@ -35,6 +35,12 @@ data class ChatEntity(
     @ColumnInfo(defaultValue = "''") val persona: String = "",
     /** Modelin sağlayıcısı (bkz. [com.kutu.chat.domain.Providers]). */
     @ColumnInfo(defaultValue = "'nvidia'") val provider: String = "nvidia",
+    /** Kodlama ajanı çalışma alanı URI veya klasör yolu; boşsa normal sohbet modu. */
+    @ColumnInfo(defaultValue = "''") val workspaceUri: String = "",
+    /** Çalışma alanının görünen adı (örn. "my-app"). */
+    @ColumnInfo(defaultValue = "''") val workspaceName: String = "",
+    /** true ise dosya değişiklikleri ve kabuk komutları onay sormadan uygulanır (otonom mod). */
+    @ColumnInfo(defaultValue = "0") val agentAutoApprove: Boolean = false,
 )
 
 @Entity(
@@ -67,6 +73,8 @@ data class MessageEntity(
     /** Yanıtın toplam üretim süresi ve ilk parçanın gelme süresi (ms); 0 = bilinmiyor. */
     @ColumnInfo(defaultValue = "0") val durationMs: Long = 0,
     @ColumnInfo(defaultValue = "0") val firstTokenMs: Long = 0,
+    /** Kodlama ajanı araç çağrıları JSON listesi, bkz. [com.kutu.chat.domain.agent.AgentToolEvents]. */
+    @ColumnInfo(defaultValue = "''") val toolEvents: String = "",
 )
 
 /** Tüm sohbetlerde geçerli uzun süreli hafıza kaydı. */
