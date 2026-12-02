@@ -187,6 +187,7 @@ fun AssistantMessage(
     onVersion: (Int) -> Unit,
     onContinue: () -> Unit,
     onApproval: (ApprovalDecision) -> Unit = {},
+    onAnswerQuestion: (String) -> Unit = {},
     onUndoTool: (String) -> Unit = {},
 ) {
     val versionCount = remember(message.versions) { Versions.count(message) }
@@ -198,6 +199,7 @@ fun AssistantMessage(
     val reasoning = if (streaming) generation!!.reasoning else message.reasoning
     val toolEvents = if (streaming) generation!!.toolEvents else remember(message.toolEvents) { AgentToolEvents.parse(message.toolEvents) }
     val pendingApproval = if (streaming) generation!!.pendingApproval else null
+    val pendingQuestion = if (streaming) generation!!.pendingQuestion else null
     val split = remember(rawText, reasoning) { splitThinking(rawText, reasoning) }
     val waiting = streaming && split.answer.isBlank() && split.thinking.isBlank() && toolEvents.isEmpty() && generation!!.notice.isBlank()
     val ref = remember(message.model) { ModelRef.parse(message.model) }
@@ -263,6 +265,7 @@ fun AssistantMessage(
                     notice = notice,
                     toolEvents = toolEvents,
                     awaitingApproval = pendingApproval != null,
+                    awaitingAnswer = pendingQuestion != null,
                     hasAnswer = split.answer.isNotBlank(),
                 )
                 notice.isNotBlank() -> LiveNoticePill(notice)
@@ -278,8 +281,10 @@ fun AssistantMessage(
             ToolCallList(
                 events = toolEvents,
                 pendingApproval = pendingApproval,
+                pendingQuestion = pendingQuestion,
                 canUndo = canEdit && !streaming,
                 onApproval = onApproval,
+                onAnswerQuestion = onAnswerQuestion,
                 onUndo = onUndoTool,
             )
         }
@@ -445,13 +450,16 @@ private fun LiveAgentStatusBar(
     notice: String,
     toolEvents: List<AgentToolRecord>,
     awaitingApproval: Boolean,
+    awaitingAnswer: Boolean = false,
     hasAnswer: Boolean,
 ) {
     val dark = LocalDarkTheme.current
     val runningTool = toolEvents.lastOrNull { it.status == ToolStatus.RUNNING }
     val warnAccent = if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
+    val paused = awaitingApproval || awaitingAnswer
     val phaseText = when {
         awaitingApproval -> "Kullanıcı onayı bekleniyor"
+        awaitingAnswer -> "Sorunuz yanıt bekliyor"
         runningTool != null -> "${AgentTools.displayTitle(runningTool.name)} çalışıyor…"
         notice.isNotBlank() && !notice.startsWith("Adım ") -> notice
         hasAnswer -> "Yanıt yazılıyor…"
@@ -461,10 +469,18 @@ private fun LiveAgentStatusBar(
 
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = if (awaitingApproval) warnAccent.copy(alpha = 0.14f) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+        color = when {
+            awaitingApproval -> warnAccent.copy(alpha = 0.14f)
+            awaitingAnswer -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+            else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        },
         border = BorderStroke(
             1.dp,
-            if (awaitingApproval) warnAccent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
+            when {
+                awaitingApproval -> warnAccent.copy(alpha = 0.55f)
+                awaitingAnswer -> MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+            },
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -474,10 +490,10 @@ private fun LiveAgentStatusBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (awaitingApproval) {
-                    Icon(Icons.Default.Shield, null, tint = warnAccent, modifier = Modifier.size(16.dp))
-                } else {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                when {
+                    awaitingApproval -> Icon(Icons.Default.Shield, null, tint = warnAccent, modifier = Modifier.size(16.dp))
+                    awaitingAnswer -> Icon(Icons.Default.Info, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                    else -> CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 }
                 Surface(
                     shape = RoundedCornerShape(6.dp),
@@ -501,7 +517,7 @@ private fun LiveAgentStatusBar(
                     modifier = Modifier.weight(1f),
                 )
             }
-            if (!awaitingApproval) {
+            if (!paused) {
                 if (maxSteps > 0) {
                     LinearProgressIndicator(
                         progress = { (step.toFloat() / maxSteps.toFloat()).coerceIn(0.05f, 1f) },

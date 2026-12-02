@@ -13,6 +13,7 @@ import kotlinx.serialization.json.contentOrNull
 enum class ToolStatus {
     RUNNING,
     AWAITING_APPROVAL,
+    AWAITING_ANSWER,
     COMPLETED,
     REJECTED,
     ERROR,
@@ -58,6 +59,15 @@ data class PendingApproval(
     val diff: String = "",
     val addedLines: Int = 0,
     val removedLines: Int = 0,
+)
+
+/** Modelin `ask_user` aracıyla kullanıcıya sorduğu çoktan seçmeli / anket tarzı soru. */
+data class PendingQuestion(
+    val toolCallId: String,
+    val question: String,
+    val options: List<String>,
+    val allowMultiple: Boolean = false,
+    val allowCustom: Boolean = true,
 )
 
 /**

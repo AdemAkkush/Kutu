@@ -31,6 +31,8 @@ data class PreparedToolCall(
     val preError: String? = null,
     /** edit_file / write_file için önizlemede hesaplanan hedef içerik. */
     val preparedContent: String? = null,
+    /** ask_user aracı için kullanıcıya sunulacak etkileşimli soru kartı. */
+    val pendingQuestion: PendingQuestion? = null,
 )
 
 data class ToolExecutionResult(
@@ -46,6 +48,7 @@ data class ToolExecutionResult(
 /**
  * Kodlama ajanının telefondaki dosya, shell ve GitHub araçları:
  * - Okuma/arama (otomatik): `list_dir`, `read_file`, `search_files`, `find_files`, `github_status`
+ * - Etkileşimli soru: `ask_user`
  * - Değişiklik/komut (onaylı veya otonom): `write_file`, `edit_file`, `delete_file`, `move_file`, `run_shell`, `github_pull`, `github_push`
  */
 object AgentTools {
@@ -55,6 +58,7 @@ object AgentTools {
     const val FIND_FILES = "find_files"
     const val CODE_OUTLINE = "code_outline"
     const val WEB_FETCH = "web_fetch"
+    const val ASK_USER = "ask_user"
     const val WRITE_FILE = "write_file"
     const val EDIT_FILE = "edit_file"
     const val DELETE_FILE = "delete_file"
@@ -84,6 +88,7 @@ object AgentTools {
         FIND_FILES -> "Dosya bul"
         CODE_OUTLINE -> "Kod haritası"
         WEB_FETCH -> "Web dokümanı oku"
+        ASK_USER -> "Kullanıcıya sor"
         WRITE_FILE -> "Dosya yaz"
         EDIT_FILE -> "Dosya düzenle"
         DELETE_FILE -> "Dosya sil"
@@ -103,6 +108,12 @@ object AgentTools {
 
     private fun prop(type: String, description: String): JsonObject = buildJsonObject {
         put("type", type)
+        put("description", description)
+    }
+
+    private fun arrayProp(itemType: String, description: String): JsonObject = buildJsonObject {
+        put("type", "array")
+        put("items", buildJsonObject { put("type", itemType) })
         put("description", description)
     }
 
@@ -268,6 +279,23 @@ object AgentTools {
                         props = mapOf(
                             "url" to prop("string", "Okunacak https:// URL adresi."),
                             "max_chars" to prop("integer", "En fazla karakter sayısı (varsayılan: 12000)."),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        add(
+            ToolDefinition(
+                function = ToolFunctionDef(
+                    name = ASK_USER,
+                    description = "Kullanıcıya çoktan seçmeli (anket tarzı) veya serbest yanıtlı bir soru sorar ve seçimini bekler. Belirsiz gereksinimleri, tasarım tercihlerini veya sonraki adımı netleştirmek için kullanın.",
+                    parameters = schema(
+                        required = listOf("question", "options"),
+                        props = mapOf(
+                            "question" to prop("string", "Kullanıcıya sorulacak net ve kısa soru."),
+                            "options" to arrayProp("string", "2 ile 6 arasında kısa seçenek listesi."),
+                            "allow_multiple" to prop("boolean", "true ise kullanıcı birden fazla seçenek işaretleyebilir (varsayılan: false)."),
+                            "allow_custom" to prop("boolean", "true ise kullanıcı seçenekler dışında kendi yanıtını da yazabilir (varsayılan: true)."),
                         ),
                     ),
                 ),
@@ -627,6 +655,37 @@ class AgentToolExecutor(
                     val url = args.str("url").trim()
                     val preErr = if (url.isBlank()) "url boş olamaz." else null
                     PreparedToolCall(toolCallId, name, args, rawArgs, url.take(70), "URL: $url", mutating = false, preError = preErr)
+                }
+                AgentTools.ASK_USER -> {
+                    val q = args.str("question").trim()
+                    val rawOpts = args["options"]
+                    val options = when (rawOpts) {
+                        is JsonArray -> rawOpts.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                        is JsonPrimitive -> rawOpts.contentOrNull.orEmpty().split('\n', ',').map { it.trim() }.filter { it.isNotEmpty() }
+                        else -> emptyList()
+                    }.distinct().take(6)
+                    val allowMultiple = args.bool("allow_multiple", false)
+                    val allowCustom = args.bool("allow_custom", true)
+                    val preErr = if (q.isBlank()) "question alanı boş olamaz." else null
+                    PreparedToolCall(
+                        toolCallId = toolCallId,
+                        name = name,
+                        args = args,
+                        rawArgs = rawArgs,
+                        summary = q.take(80),
+                        detail = q,
+                        mutating = false,
+                        preError = preErr,
+                        pendingQuestion = if (preErr == null) {
+                            PendingQuestion(
+                                toolCallId = toolCallId,
+                                question = q,
+                                options = options,
+                                allowMultiple = allowMultiple,
+                                allowCustom = allowCustom,
+                            )
+                        } else null,
+                    )
                 }
                 AgentTools.TERMUX_RUN -> {
                     val cmd = args.str("command").trim()
@@ -1120,7 +1179,7 @@ object AgentSystemPrompt {
         if (githubRepo.isNotBlank()) {
             append("- Bağlı GitHub deposu: `$githubRepo` (dal: `$githubBranch`). `github_status`, `github_pull`, `github_push`, `github_ci_status`, `github_ci_logs`, `github_run_workflow`, `github_issues` ve `github_create_pr` araçlarını kullanabilirsin.\n")
         }
-        append("- Ek araçlar: `code_outline` (büyük projelerde hızlı sınıf/fonksiyon haritası) ve `web_fetch` (dokümantasyon/API okuma).\n")
+        append("- Ek araçlar: `code_outline` (hızlı sınıf/fonksiyon haritası), `web_fetch` (dokümantasyon/API okuma) ve `ask_user` (kullanıcıya çoktan seçmeli/anket tarzı soru sorma).\n")
         if (topEntries.isNotEmpty()) {
             append("- Proje özeti:\n")
             topEntries.take(30).forEach { append("  - ").append(it).append('\n') }
@@ -1131,11 +1190,12 @@ object AgentSystemPrompt {
         append("3. Yeni dosya oluştururken veya küçük bir dosyayı baştan yazarken `write_file` kullan.\n")
         append("4. Kullanıcı bir değişikliği reddederse bunu saygıyla kabul et ve farklı bir yaklaşım öner.\n")
         append("5. Derleme/test hatası düzeltirken `github_ci_logs` veya `termux_run` ile gerçek hata çıktısını okuyup doğrula.\n")
+        append("6. Gereksinimler belirsizse veya kullanıcıya seçenek sunmak istiyorsan düz metin yerine `ask_user` aracını kullan.\n")
         if (promptFallbackMode) {
             append("\n### Araç Çağırma Biçimi\n")
             append("Bu model yerel araç çağırma API'sini desteklemediği için araç çağırırken yanıtında aşağıdaki etiketi kullan:\n")
             append("<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"src/Main.kt\"}}</tool_call>\n")
-            append("Kullanılabilir araçlar: list_dir(path,depth), read_file(path,start_line,end_line), search_files(query,path,is_regex,glob), find_files(pattern,path), code_outline(path,max_files), web_fetch(url,max_chars), write_file(path,content), edit_file(path,old_text,new_text,replace_all), delete_file(path), move_file(from_path,to_path)")
+            append("Kullanılabilir araçlar: list_dir(path,depth), read_file(path,start_line,end_line), search_files(query,path,is_regex,glob), find_files(pattern,path), code_outline(path,max_files), web_fetch(url,max_chars), ask_user(question,options,allow_multiple,allow_custom), write_file(path,content), edit_file(path,old_text,new_text,replace_all), delete_file(path), move_file(from_path,to_path)")
             if (hasShell) append(", run_shell(command,timeout_sec)")
             if (hasTermux) append(", termux_run(command,cwd,timeout_sec)")
             if (githubRepo.isNotBlank()) append(", github_status(), github_pull(force), github_push(commit_message), github_ci_status(branch,limit), github_ci_logs(run_id,job_id), github_run_workflow(workflow,branch), github_issues(state), github_create_pr(title,body,base,head)")

@@ -30,10 +30,10 @@ class NvidiaApi(
     private val client: OkHttpClient = defaultClient(),
 ) {
     fun streamChat(settings: AppSettings, request: ChatRequest): Flow<StreamEvent> = callbackFlow {
-        val call = client.newCall(buildRequest(settings, "/chat/completions", request))
+        val call = clientFor(settings).newCall(buildRequest(settings, "/chat/completions", request))
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                close(if (call.isCanceled()) null else networkError(e))
+                close(if (call.isCanceled()) null else networkError(e, settings.responseTimeoutSec))
             }
 
             override fun onResponse(call: Call, response: Response) {
@@ -65,7 +65,7 @@ class NvidiaApi(
                         if (completed) close()
                         else close(ApiException("Bağlantı yarıda kesildi (akış tamamlanmadan kapandı).", retriable = true))
                     } catch (e: IOException) {
-                        close(if (call.isCanceled()) null else networkError(e))
+                        close(if (call.isCanceled()) null else networkError(e, settings.responseTimeoutSec))
                     } catch (e: Exception) {
                         close(ApiException("Yanıt işlenemedi: ${e.message}"))
                     }
@@ -78,8 +78,8 @@ class NvidiaApi(
     /** Akışsız tek seferlik çağrı (başlık, özet ve hafıza çıkarımı için). */
     suspend fun complete(settings: AppSettings, request: ChatRequest): String {
         val body = request.copy(stream = false)
-        val call = client.newCall(buildRequest(settings, "/chat/completions", body))
-        val text = call.await()
+        val call = clientFor(settings).newCall(buildRequest(settings, "/chat/completions", body))
+        val text = call.await(settings.responseTimeoutSec)
         val parsed = runCatching { JSON.decodeFromString<CompletionResponse>(text) }
             .getOrElse { throw ApiException("Yanıt işlenemedi: ${it.message}") }
         return parsed.choices.firstOrNull()?.message?.content.orEmpty()
@@ -124,11 +124,20 @@ class NvidiaApi(
     private fun buildGet(settings: AppSettings, path: String): Request =
         authorized(Request.Builder().url(baseUrl(settings) + path), settings).get().build()
 
-    private suspend fun Call.await(): String = suspendCancellableCoroutine { cont ->
+    private fun clientFor(settings: AppSettings): OkHttpClient {
+        val sec = settings.responseTimeoutSec.coerceAtLeast(0)
+        if (sec == DEFAULT_READ_TIMEOUT_SEC) return client
+        return client.newBuilder()
+            .readTimeout(sec.toLong(), TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private suspend fun Call.await(timeoutSec: Int = DEFAULT_READ_TIMEOUT_SEC): String = suspendCancellableCoroutine { cont ->
         cont.invokeOnCancellation { cancel() }
         enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                if (cont.isActive) cont.resumeWith(Result.failure(networkError(e)))
+                if (cont.isActive) cont.resumeWith(Result.failure(networkError(e, timeoutSec)))
             }
 
             override fun onResponse(call: Call, response: Response) {
@@ -144,6 +153,7 @@ class NvidiaApi(
     }
 
     companion object {
+        const val DEFAULT_READ_TIMEOUT_SEC = 600
         private val JSON_MEDIA = "application/json".toMediaType()
 
         val JSON = Json {
@@ -153,9 +163,11 @@ class NvidiaApi(
         }
 
         fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(150, TimeUnit.SECONDS)
-            .writeTimeout(60, TimeUnit.SECONDS)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(DEFAULT_READ_TIMEOUT_SEC.toLong(), TimeUnit.SECONDS)
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
+            .pingInterval(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()
 
@@ -212,9 +224,13 @@ class NvidiaApi(
             return StreamEvent.Chunk(content, reasoning, finish, toolCalls, choice.finishReason)
         }
 
-        private fun networkError(e: IOException) = when (e) {
-            is java.net.SocketTimeoutException ->
-                ApiException("Model 150 saniye içinde yanıt vermedi. Model yoğun ya da kapalı olabilir; başka bir model deneyin.")
+        private fun networkError(e: IOException, timeoutSec: Int = DEFAULT_READ_TIMEOUT_SEC) = when (e) {
+            is java.net.SocketTimeoutException -> {
+                val label = if (timeoutSec <= 0) "bekleme süresi" else "$timeoutSec saniye"
+                ApiException(
+                    "Model $label içinde yanıt vermedi. Uzun düşünen modeller için Ayarlar → Üretim → Yanıt zaman aşımı süresini artırabilir veya Sınırsız yapabilirsiniz.",
+                )
+            }
             else -> ApiException("Bağlantı koptu: ${e.message ?: e.javaClass.simpleName}", retriable = true)
         }
 

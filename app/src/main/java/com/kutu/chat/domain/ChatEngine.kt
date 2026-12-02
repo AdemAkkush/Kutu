@@ -29,6 +29,7 @@ import com.kutu.chat.domain.agent.AgentToolRecord
 import com.kutu.chat.domain.agent.AgentTools
 import com.kutu.chat.domain.agent.ApprovalDecision
 import com.kutu.chat.domain.agent.PendingApproval
+import com.kutu.chat.domain.agent.PendingQuestion
 import com.kutu.chat.domain.agent.PromptToolProtocol
 import com.kutu.chat.domain.agent.TermuxBridge
 import com.kutu.chat.domain.agent.ToolStatus
@@ -62,9 +63,11 @@ data class Generation(
     val toolEvents: List<AgentToolRecord> = emptyList(),
     /** Kullanıcı onayı bekleyen dosya değişikliği veya shell komutu. */
     val pendingApproval: PendingApproval? = null,
+    /** Modelin ask_user ile sorduğu ve yanıt bekleyen etkileşimli soru. */
+    val pendingQuestion: PendingQuestion? = null,
     /** Kodlama ajanı döngü adımı (0 = normal sohbet). */
     val agentStep: Int = 0,
-    /** Kodlama ajanı için maksimum adım sayısı (ilerleme çubuğu için). */
+    /** Kodlama ajanı için maksimum adım sayısı (0 = sınırsız). */
     val agentMaxSteps: Int = 0,
 )
 
@@ -102,6 +105,7 @@ class ChatEngine(
 
     private val jobs = ConcurrentHashMap<Long, Job>()
     private val pendingApprovals = ConcurrentHashMap<Long, CompletableDeferred<ApprovalDecision>>()
+    private val pendingQuestions = ConcurrentHashMap<Long, CompletableDeferred<String>>()
 
     private val _activeJobs = MutableStateFlow(0)
     /** Çalışan üretim / arka plan işi sayısı. Sıfırdan büyükken uygulama ön plan servisiyle canlı tutulur. */
@@ -157,6 +161,11 @@ class ChatEngine(
     /** Bekleyen dosya değişikliği veya shell komutu onayına kullanıcının kararını iletir. */
     fun respondApproval(chatId: Long, decision: ApprovalDecision) {
         pendingApprovals[chatId]?.complete(decision)
+    }
+
+    /** Modelin `ask_user` ile sorduğu soruya kullanıcının yanıtını iletir. */
+    fun answerQuestion(chatId: Long, answer: String) {
+        pendingQuestions[chatId]?.complete(answer)
     }
 
     /** Bir araç çağrısının dosya değişikliğini kayıtlı kontrol noktasından geri alır. */
@@ -259,12 +268,15 @@ class ChatEngine(
 
     fun stop(chatId: Long) {
         pendingApprovals.remove(chatId)?.cancel()
+        pendingQuestions.remove(chatId)?.cancel()
         jobs[chatId]?.cancel()
     }
 
     fun stopAll() {
         pendingApprovals.values.forEach { it.cancel() }
         pendingApprovals.clear()
+        pendingQuestions.values.forEach { it.cancel() }
+        pendingQuestions.clear()
         jobs.values.forEach { it.cancel() }
     }
 
@@ -501,7 +513,8 @@ class ChatEngine(
         var sendTemperature = initialSendTemperature
         var firstTokenMs = 0L
         var autoApprove = chat.agentAutoApprove
-        val maxSteps = settings.agentMaxSteps.coerceIn(5, 40)
+        val unlimitedSteps = settings.agentMaxSteps <= 0
+        val maxSteps = if (unlimitedSteps) 500 else settings.agentMaxSteps.coerceIn(5, 300)
 
         val placeholder = MessageEntity(
             chatId = chatId,
@@ -523,6 +536,7 @@ class ChatEngine(
         var liveStepReasoning = ""
         var notice = ""
         var pendingApproval: PendingApproval? = null
+        var pendingQuestion: PendingQuestion? = null
         var currentStep = 1
         var lastUi = 0L
         var lastDb = 0L
@@ -549,8 +563,9 @@ class ChatEngine(
                     notice = notice,
                     toolEvents = toolRecords.toList(),
                     pendingApproval = pendingApproval,
+                    pendingQuestion = pendingQuestion,
                     agentStep = currentStep,
-                    agentMaxSteps = maxSteps,
+                    agentMaxSteps = if (unlimitedSteps) 0 else maxSteps,
                 ))
             }
         }
@@ -609,7 +624,9 @@ class ChatEngine(
                 currentStep = step
                 liveStepText = ""
                 liveStepReasoning = ""
-                notice = if (step > 1) "Adım $step/$maxSteps…" else ""
+                notice = if (step > 1) {
+                    if (unlimitedSteps) "Adım $step…" else "Adım $step/$maxSteps…"
+                } else ""
                 publish()
 
                 var stepTextBuf = StringBuilder()
@@ -763,63 +780,91 @@ class ChatEngine(
                     notice = "${AgentTools.displayTitle(call.function.name)}: ${prepared.summary}"
                     publish()
 
-                    // Onay gereken değişiklik veya shell komutu: otonom mod kapalıysa kullanıcı kararını bekle.
-                    var rejected = false
-                    if (prepared.preError == null && prepared.mutating && !autoApprove) {
-                        toolRecords[recordIdx] = toolRecords[recordIdx].copy(status = ToolStatus.AWAITING_APPROVAL)
-                        pendingApproval = PendingApproval(
-                            toolCallId = call.id,
-                            toolName = call.function.name,
-                            summary = prepared.summary,
-                            detail = prepared.detail,
-                            diff = prepared.diff,
-                            addedLines = prepared.addedLines,
-                            removedLines = prepared.removedLines,
-                        )
-                        notice = "Onayınız bekleniyor: ${prepared.summary}"
-                        publish()
-
-                        val gate = CompletableDeferred<ApprovalDecision>()
-                        pendingApprovals[chatId] = gate
-                        val decision = try {
-                            gate.await()
-                        } finally {
-                            pendingApprovals.remove(chatId, gate)
-                            pendingApproval = null
-                        }
-                        when (decision) {
-                            ApprovalDecision.APPROVE -> Unit
-                            ApprovalDecision.APPROVE_AND_AUTO -> {
-                                autoApprove = true
-                                chats.setAgentAutoApprove(chatId, true)
-                            }
-                            ApprovalDecision.REJECT -> rejected = true
-                        }
-                    }
-
                     val toolModelOutput: String
-                    if (rejected) {
-                        toolRecords[recordIdx] = toolRecords[recordIdx].copy(
-                            status = ToolStatus.REJECTED,
-                            output = "Kullanıcı tarafından reddedildi.",
-                            durationMs = System.currentTimeMillis() - tStart,
-                        )
-                        toolModelOutput = "Kullanıcı bu işlemi reddetti. Başka bir yaklaşım önerin veya nasıl devam etmek istediğini sorun."
-                    } else {
-                        toolRecords[recordIdx] = toolRecords[recordIdx].copy(status = ToolStatus.RUNNING)
-                        notice = "${AgentTools.displayTitle(call.function.name)} çalışıyor…"
+                    if (prepared.preError == null && prepared.pendingQuestion != null) {
+                        // Etkileşimli anket/soru aracı: otonom mod açık olsa bile kullanıcı yanıtını bekler.
+                        toolRecords[recordIdx] = toolRecords[recordIdx].copy(status = ToolStatus.AWAITING_ANSWER)
+                        pendingQuestion = prepared.pendingQuestion
+                        notice = "Yanıtınız bekleniyor"
                         publish()
-                        val res = executor.execute(prepared)
+
+                        val qGate = CompletableDeferred<String>()
+                        pendingQuestions[chatId] = qGate
+                        val answer = try {
+                            qGate.await().trim()
+                        } finally {
+                            pendingQuestions.remove(chatId, qGate)
+                            pendingQuestion = null
+                        }
+                        val formatted = if (answer.isBlank()) "Kullanıcı soruyu atladı." else answer
                         toolRecords[recordIdx] = toolRecords[recordIdx].copy(
-                            status = if (res.ok) ToolStatus.COMPLETED else ToolStatus.ERROR,
-                            diff = res.diff,
-                            addedLines = res.addedLines,
-                            removedLines = res.removedLines,
-                            output = res.displayOutput,
-                            checkpointId = res.checkpointId,
+                            status = ToolStatus.COMPLETED,
+                            output = formatted,
                             durationMs = System.currentTimeMillis() - tStart,
                         )
-                        toolModelOutput = res.modelOutput
+                        toolModelOutput = if (answer.isBlank()) {
+                            "Kullanıcı bu soruyu atladı. En makul varsayılanla devam edin."
+                        } else {
+                            "Kullanıcı yanıtı: $answer"
+                        }
+                    } else {
+                        // Onay gereken değişiklik veya shell komutu: otonom mod kapalıysa kullanıcı kararını bekle.
+                        var rejected = false
+                        if (prepared.preError == null && prepared.mutating && !autoApprove) {
+                            toolRecords[recordIdx] = toolRecords[recordIdx].copy(status = ToolStatus.AWAITING_APPROVAL)
+                            pendingApproval = PendingApproval(
+                                toolCallId = call.id,
+                                toolName = call.function.name,
+                                summary = prepared.summary,
+                                detail = prepared.detail,
+                                diff = prepared.diff,
+                                addedLines = prepared.addedLines,
+                                removedLines = prepared.removedLines,
+                            )
+                            notice = "Onayınız bekleniyor: ${prepared.summary}"
+                            publish()
+
+                            val gate = CompletableDeferred<ApprovalDecision>()
+                            pendingApprovals[chatId] = gate
+                            val decision = try {
+                                gate.await()
+                            } finally {
+                                pendingApprovals.remove(chatId, gate)
+                                pendingApproval = null
+                            }
+                            when (decision) {
+                                ApprovalDecision.APPROVE -> Unit
+                                ApprovalDecision.APPROVE_AND_AUTO -> {
+                                    autoApprove = true
+                                    chats.setAgentAutoApprove(chatId, true)
+                                }
+                                ApprovalDecision.REJECT -> rejected = true
+                            }
+                        }
+
+                        if (rejected) {
+                            toolRecords[recordIdx] = toolRecords[recordIdx].copy(
+                                status = ToolStatus.REJECTED,
+                                output = "Kullanıcı tarafından reddedildi.",
+                                durationMs = System.currentTimeMillis() - tStart,
+                            )
+                            toolModelOutput = "Kullanıcı bu işlemi reddetti. Başka bir yaklaşım önerin veya nasıl devam etmek istediğini sorun."
+                        } else {
+                            toolRecords[recordIdx] = toolRecords[recordIdx].copy(status = ToolStatus.RUNNING)
+                            notice = "${AgentTools.displayTitle(call.function.name)} çalışıyor…"
+                            publish()
+                            val res = executor.execute(prepared)
+                            toolRecords[recordIdx] = toolRecords[recordIdx].copy(
+                                status = if (res.ok) ToolStatus.COMPLETED else ToolStatus.ERROR,
+                                diff = res.diff,
+                                addedLines = res.addedLines,
+                                removedLines = res.removedLines,
+                                output = res.displayOutput,
+                                checkpointId = res.checkpointId,
+                                durationMs = System.currentTimeMillis() - tStart,
+                            )
+                            toolModelOutput = res.modelOutput
+                        }
                     }
 
                     if (nativeCalls.isNotEmpty()) {
@@ -857,8 +902,9 @@ class ChatEngine(
         } catch (e: CancellationException) {
             withContext(NonCancellable) {
                 pendingApprovals.remove(chatId)?.cancel()
+                pendingQuestions.remove(chatId)?.cancel()
                 val settled = toolRecords.map {
-                    if (it.status == ToolStatus.RUNNING || it.status == ToolStatus.AWAITING_APPROVAL) {
+                    if (it.status == ToolStatus.RUNNING || it.status == ToolStatus.AWAITING_APPROVAL || it.status == ToolStatus.AWAITING_ANSWER) {
                         it.copy(status = ToolStatus.REJECTED, output = it.output.ifBlank { "Durduruldu." })
                     } else it
                 }

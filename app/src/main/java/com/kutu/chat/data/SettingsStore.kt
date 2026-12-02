@@ -72,8 +72,10 @@ data class AppSettings(
     val dynamicColor: Boolean = false,
     /** Yeni kodlama ajanı sohbetlerinde varsayılan olarak otonom mod açık başlasın mı? */
     val agentAutoApproveDefault: Boolean = false,
-    /** Kodlama ajanının tek istekte yapabileceği en fazla araç/düşünme adımı. */
-    val agentMaxSteps: Int = 20,
+    /** Kodlama ajanının tek istekte yapabileceği en fazla araç/düşünme adımı (0 = sınırsız, üst koruma 500). */
+    val agentMaxSteps: Int = 50,
+    /** Modelden yanıt/akış bekleme zaman aşımı saniyesi (varsayılan 600 sn = 10 dk; 0 = sınırsız). */
+    val responseTimeoutSec: Int = 600,
     /** GitHub Personal Access Token (Android Keystore ile şifreli saklanır). */
     val githubToken: String = "",
     /** Doğrulanmış GitHub kullanıcı adı (örn. AdemAkkush). */
@@ -195,7 +197,8 @@ class SettingsStore(private val context: Context) {
             memoryProvider = prefs.getString("memoryProvider", d.memoryProvider) ?: d.memoryProvider,
             dynamicColor = prefs.getBoolean("dynamicColor", d.dynamicColor),
             agentAutoApproveDefault = prefs.getBoolean("agentAutoApproveDefault", d.agentAutoApproveDefault),
-            agentMaxSteps = prefs.getInt("agentMaxSteps", d.agentMaxSteps).coerceIn(5, 40),
+            agentMaxSteps = prefs.getInt("agentMaxSteps", d.agentMaxSteps).let { if (it <= 0) 0 else it.coerceIn(5, 300) },
+            responseTimeoutSec = prefs.getInt("responseTimeoutSec", d.responseTimeoutSec).let { if (it <= 0) 0 else it.coerceIn(60, 3600) },
             githubToken = readGithubToken(),
             githubUser = prefs.getString("githubUser", "") ?: "",
             termuxEnabled = prefs.getBoolean("termuxEnabled", d.termuxEnabled),
@@ -216,6 +219,7 @@ class SettingsStore(private val context: Context) {
             .putBoolean("dynamicColor", s.dynamicColor)
             .putBoolean("agentAutoApproveDefault", s.agentAutoApproveDefault)
             .putInt("agentMaxSteps", s.agentMaxSteps)
+            .putInt("responseTimeoutSec", s.responseTimeoutSec)
             .putString("githubUser", s.githubUser)
             .putBoolean("termuxEnabled", s.termuxEnabled)
             .putString("termuxUrl", s.termuxUrl)

@@ -302,12 +302,38 @@ class AgentExtendedToolsTest {
         assertTrue(prRes.modelOutput.contains("pull/42"))
     }
 
+    @Test fun askUserPreparesSingleAndMultiChoiceQuestions() = runTest {
+        val executor = AgentToolExecutor(backend, checkpoints, chatId = 1L)
+        val prep = executor.prepare(
+            "q1",
+            AgentTools.ASK_USER,
+            """{"question":"Hangi veritabanını kullanalım?","options":["Room (SQLite)","DataStore","Firebase"],"allow_multiple":false,"allow_custom":true}""",
+        )
+        assertFalse(prep.mutating)
+        assertEquals(null, prep.preError)
+        val pq = prep.pendingQuestion!!
+        assertEquals("Hangi veritabanını kullanalım?", pq.question)
+        assertEquals(listOf("Room (SQLite)", "DataStore", "Firebase"), pq.options)
+        assertFalse(pq.allowMultiple)
+        assertTrue(pq.allowCustom)
+
+        // Bazı modeller options'ı virgüllü string gönderebilir; yine de ayrıştırılmalı
+        val fallbackPrep = executor.prepare(
+            "q2",
+            AgentTools.ASK_USER,
+            """{"question":"Hangi özellikler eklensin?","options":"Koyu tema, Bildirimler, Yedekleme","allow_multiple":true}""",
+        )
+        assertEquals(listOf("Koyu tema", "Bildirimler", "Yedekleme"), fallbackPrep.pendingQuestion!!.options)
+        assertTrue(fallbackPrep.pendingQuestion!!.allowMultiple)
+    }
+
     @Test fun allExtendedToolDefinitionsSerializeWithRequiredTypeField() {
         val defs = AgentTools.definitions(includeShell = true, includeGitHub = true, includeTermux = true)
         val names = defs.map { it.function.name }.toSet()
         for (expected in listOf(
             AgentTools.CODE_OUTLINE,
             AgentTools.WEB_FETCH,
+            AgentTools.ASK_USER,
             AgentTools.TERMUX_RUN,
             AgentTools.GITHUB_CI_STATUS,
             AgentTools.GITHUB_CI_LOGS,

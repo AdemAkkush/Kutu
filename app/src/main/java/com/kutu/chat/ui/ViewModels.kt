@@ -263,6 +263,11 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
         c.engine.respondApproval(id, decision)
     }
 
+    fun answerQuestion(answer: String) {
+        val id = currentChatId.value ?: return
+        c.engine.answerQuestion(id, answer)
+    }
+
     fun undoToolChange(messageId: Long, toolCallId: String, onResult: (String) -> Unit) {
         val id = currentChatId.value ?: return
         viewModelScope.launch {

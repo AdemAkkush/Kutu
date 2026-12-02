@@ -179,13 +179,32 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
                     "Yeni projelerde otonom mod (onay sormadan uygula)",
                     settings.agentAutoApproveDefault,
                 ) { v -> vm.update { it.copy(agentAutoApproveDefault = v) } }
-                LabeledSlider(
-                    "Maksimum ajan adımı",
-                    "${settings.agentMaxSteps} adım",
-                    settings.agentMaxSteps.toFloat(),
-                    5f..40f,
-                    6,
-                ) { v -> vm.update { it.copy(agentMaxSteps = ((v / 5f).roundToInt() * 5).coerceIn(5, 40)) } }
+                val stepPresets = listOf(20 to "20", 50 to "50", 100 to "100", 200 to "200", 0 to "Sınırsız")
+                Text(
+                    "Maksimum ajan adımı: " + if (settings.agentMaxSteps <= 0) "Sınırsız (koruma: 500)" else "${settings.agentMaxSteps} adım",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    stepPresets.forEach { (value, label) ->
+                        androidx.compose.material3.FilterChip(
+                            selected = settings.agentMaxSteps == value,
+                            onClick = { vm.update { it.copy(agentMaxSteps = value) } },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                if (settings.agentMaxSteps > 0) {
+                    LabeledSlider(
+                        "Özel adım sınırı",
+                        "${settings.agentMaxSteps} adım",
+                        settings.agentMaxSteps.coerceIn(10, 300).toFloat(),
+                        10f..300f,
+                        28,
+                    ) { v -> vm.update { it.copy(agentMaxSteps = ((v / 10f).roundToInt() * 10).coerceIn(10, 300)) } }
+                }
                 val allFilesGranted = remember(settings) {
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                         runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
@@ -408,14 +427,89 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
                 LabeledSlider("Yaratıcılık (temperature)", "%.1f".format(settings.temperature), settings.temperature, 0f..1.5f, 14) { v ->
                     vm.update { it.copy(temperature = (v * 10).roundToInt() / 10f) }
                 }
-                LabeledSlider("Maksimum yanıt uzunluğu", "${settings.maxTokens} token", settings.maxTokens.toFloat(), 512f..16384f, 30) { v ->
-                    vm.update { it.copy(maxTokens = (v / 256).roundToInt() * 256) }
+
+                val maxTokenPresets = listOf(4096 to "4K", 8192 to "8K", 16384 to "16K", 32768 to "32K", 65536 to "64K")
+                Text(
+                    "Maksimum yanıt uzunluğu: ${settings.maxTokens} token",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    maxTokenPresets.forEach { (value, label) ->
+                        androidx.compose.material3.FilterChip(
+                            selected = settings.maxTokens == value,
+                            onClick = { vm.update { it.copy(maxTokens = value) } },
+                            label = { Text(label) },
+                        )
+                    }
                 }
-                LabeledSlider("Bağlam bütçesi", "${settings.contextTokens} token", settings.contextTokens.toFloat(), 4000f..100000f, 23) { v ->
-                    vm.update { it.copy(contextTokens = (v / 1000).roundToInt() * 1000) }
+                LabeledSlider(
+                    "Özel yanıt uzunluğu",
+                    "${settings.maxTokens} token",
+                    settings.maxTokens.coerceIn(1024, 65536).toFloat(),
+                    1024f..65536f,
+                    62,
+                ) { v ->
+                    vm.update { it.copy(maxTokens = ((v / 1024f).roundToInt() * 1024).coerceIn(1024, 65536)) }
+                }
+
+                val ctxPresets = listOf(
+                    16_000 to "16K",
+                    32_000 to "32K",
+                    64_000 to "64K",
+                    128_000 to "128K",
+                    256_000 to "256K",
+                    512_000 to "512K",
+                    1_000_000 to "1M",
+                )
+                val ctxLabel = if (settings.contextTokens >= 1_000_000) "1M token"
+                else if (settings.contextTokens >= 1000) "${settings.contextTokens / 1000}K token"
+                else "${settings.contextTokens} token"
+                Text("Bağlam bütçesi: $ctxLabel", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ctxPresets.forEach { (value, label) ->
+                        androidx.compose.material3.FilterChip(
+                            selected = settings.contextTokens == value,
+                            onClick = { vm.update { it.copy(contextTokens = value) } },
+                            label = { Text(label) },
+                        )
+                    }
                 }
                 Text(
-                    "Sohbet bu bütçeyi aşınca eski mesajlar otomatik özetlenir; sohbet sınırsız devam eder.",
+                    "Sohbet bu bütçeyi aşınca eski mesajlar otomatik özetlenir; yüksek bağlamlı modellerde 256K–1M seçebilirsiniz.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                val timeoutPresets = listOf(
+                    120 to "2 dk",
+                    300 to "5 dk",
+                    600 to "10 dk",
+                    1200 to "20 dk",
+                    0 to "Sınırsız",
+                )
+                val timeoutLabel = if (settings.responseTimeoutSec <= 0) "Sınırsız"
+                else "${settings.responseTimeoutSec / 60} dk (${settings.responseTimeoutSec} sn)"
+                Text("Yanıt zaman aşımı: $timeoutLabel", style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    timeoutPresets.forEach { (value, label) ->
+                        androidx.compose.material3.FilterChip(
+                            selected = settings.responseTimeoutSec == value,
+                            onClick = { vm.update { it.copy(responseTimeoutSec = value) } },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+                Text(
+                    "Uzun düşünme sürecine sahip modeller (DeepSeek R1, QwQ, Nemotron vb.) için 10 dk, 20 dk veya Sınırsız önerilir.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

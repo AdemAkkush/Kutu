@@ -31,15 +31,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
@@ -57,6 +61,8 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RadioButtonChecked
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
@@ -69,6 +75,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -96,14 +103,16 @@ import com.kutu.chat.domain.agent.AgentToolRecord
 import com.kutu.chat.domain.agent.AgentTools
 import com.kutu.chat.domain.agent.ApprovalDecision
 import com.kutu.chat.domain.agent.PendingApproval
+import com.kutu.chat.domain.agent.PendingQuestion
 import com.kutu.chat.domain.agent.ToolStatus
 import com.kutu.chat.ui.theme.LocalCodeColors
 import com.kutu.chat.ui.theme.LocalDarkTheme
 import kotlinx.coroutines.delay
 
-private enum class ToolCategory { EXPLORE, FILE_EDIT, TERMINAL, GITHUB }
+private enum class ToolCategory { EXPLORE, FILE_EDIT, TERMINAL, GITHUB, QUESTION }
 
 private fun categorizeTool(name: String): ToolCategory = when (name) {
+    AgentTools.ASK_USER -> ToolCategory.QUESTION
     AgentTools.WRITE_FILE, AgentTools.EDIT_FILE, AgentTools.DELETE_FILE, AgentTools.MOVE_FILE -> ToolCategory.FILE_EDIT
     AgentTools.RUN_SHELL, AgentTools.TERMUX_RUN -> ToolCategory.TERMINAL
     AgentTools.GITHUB_STATUS, AgentTools.GITHUB_PULL, AgentTools.GITHUB_PUSH,
@@ -157,12 +166,14 @@ private fun formatDuration(ms: Long): String =
 fun ToolCallList(
     events: List<AgentToolRecord>,
     pendingApproval: PendingApproval?,
+    pendingQuestion: PendingQuestion? = null,
     canUndo: Boolean,
     onApproval: (ApprovalDecision) -> Unit,
+    onAnswerQuestion: (String) -> Unit = {},
     onUndo: (String) -> Unit,
 ) {
     if (events.isEmpty()) return
-    val grouped = remember(events, pendingApproval?.toolCallId) {
+    val grouped = remember(events, pendingApproval?.toolCallId, pendingQuestion?.toolCallId) {
         groupToolRecords(events, pendingApproval?.toolCallId)
     }
     Column(
@@ -174,10 +185,19 @@ fun ToolCallList(
                 is ToolDisplayItem.ExploreGroup -> ExploreGroupCard(item.records)
                 is ToolDisplayItem.Single -> {
                     val record = item.record
-                    val awaiting = record.status == ToolStatus.AWAITING_APPROVAL && pendingApproval?.toolCallId == record.id
+                    val awaitingApproval = record.status == ToolStatus.AWAITING_APPROVAL && pendingApproval?.toolCallId == record.id
+                    val awaitingAnswer = record.status == ToolStatus.AWAITING_ANSWER && pendingQuestion?.toolCallId == record.id
                     val undoable = canUndo && record.status == ToolStatus.COMPLETED && record.checkpointId.isNotBlank()
                     when {
-                        awaiting -> ApprovalActionCard(
+                        awaitingAnswer -> AskUserCard(
+                            record = record,
+                            question = pendingQuestion!!,
+                            onSubmit = onAnswerQuestion,
+                        )
+                        categorizeTool(record.name) == ToolCategory.QUESTION -> AnsweredQuestionCard(
+                            record = record,
+                        )
+                        awaitingApproval -> ApprovalActionCard(
                             record = record,
                             approvalDetail = pendingApproval?.detail.orEmpty(),
                             onApproval = onApproval,
@@ -197,6 +217,190 @@ fun ToolCallList(
                         )
                         else -> ExploreStepCard(record = record)
                     }
+                }
+            }
+        }
+    }
+}
+
+/** 0. Etkileşimli Anket / Soru Kartı (`ask_user`) — tekli/çoklu seçenek + özel yanıt girişi. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AskUserCard(
+    record: AgentToolRecord,
+    question: PendingQuestion,
+    onSubmit: (String) -> Unit,
+) {
+    var selected by remember(record.id) { mutableStateOf<Set<String>>(emptySet()) }
+    var customText by remember(record.id) { mutableStateOf("") }
+    val accent = MaterialTheme.colorScheme.primary
+    val canSubmit = selected.isNotEmpty() || customText.isNotBlank()
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+        border = BorderStroke(1.5.dp, accent.copy(alpha = 0.65f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = accent.copy(alpha = 0.16f),
+                    modifier = Modifier.size(30.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.AutoMirrored.Filled.HelpOutline, null, tint = accent, modifier = Modifier.size(18.dp))
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (question.allowMultiple) "Seçiminizi yapın (çoklu seçim)" else "Seçiminizi yapın",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = accent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        question.question,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+
+            if (question.options.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    question.options.forEach { option ->
+                        val isPicked = option in selected
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isPicked) accent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isPicked) accent else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    selected = if (question.allowMultiple) {
+                                        if (isPicked) selected - option else selected + option
+                                    } else {
+                                        if (isPicked) emptySet() else setOf(option)
+                                    }
+                                },
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = when {
+                                        question.allowMultiple && isPicked -> Icons.Default.CheckBox
+                                        question.allowMultiple -> Icons.Default.CheckBoxOutlineBlank
+                                        isPicked -> Icons.Default.RadioButtonChecked
+                                        else -> Icons.Default.RadioButtonUnchecked
+                                    },
+                                    contentDescription = null,
+                                    tint = if (isPicked) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                                Text(
+                                    option,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (question.allowCustom) {
+                OutlinedTextField(
+                    value = customText,
+                    onValueChange = { customText = it },
+                    placeholder = { Text("Veya kendi yanıtınızı yazın…", style = MaterialTheme.typography.bodySmall) },
+                    singleLine = false,
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    enabled = canSubmit,
+                    onClick = {
+                        val parts = buildList {
+                            if (selected.isNotEmpty()) add(selected.joinToString(", "))
+                            if (customText.isNotBlank()) add(customText.trim())
+                        }
+                        onSubmit(parts.joinToString(" — "))
+                    },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Send, null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Yanıtı gönder", maxLines = 1, softWrap = false)
+                }
+                OutlinedButton(
+                    onClick = { onSubmit("") },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text("Atla", maxLines = 1, softWrap = false)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnsweredQuestionCard(record: AgentToolRecord) {
+    val accent = MaterialTheme.colorScheme.primary
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.3f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Icon(Icons.AutoMirrored.Filled.HelpOutline, null, tint = accent, modifier = Modifier.size(16.dp))
+                Text(
+                    record.summary.ifBlank { "Soru" },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (record.output.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = accent.copy(alpha = 0.12f),
+                ) {
+                    Text(
+                        "✓ ${record.output}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = accent,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                 }
             }
         }
@@ -858,6 +1062,7 @@ private fun StatusLeadingIcon(status: ToolStatus, okColor: Color) {
         ToolStatus.REJECTED -> Icon(Icons.Default.Close, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
         ToolStatus.UNDONE -> Icon(Icons.AutoMirrored.Filled.Undo, null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(16.dp))
         ToolStatus.AWAITING_APPROVAL -> Icon(Icons.Default.Shield, null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(16.dp))
+        ToolStatus.AWAITING_ANSWER -> Icon(Icons.AutoMirrored.Filled.HelpOutline, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -1038,6 +1243,7 @@ private fun toolIcon(name: String): ImageVector = when (name) {
     AgentTools.FIND_FILES -> Icons.Default.FindInPage
     AgentTools.CODE_OUTLINE -> Icons.Default.AccountTree
     AgentTools.WEB_FETCH -> Icons.Default.Language
+    AgentTools.ASK_USER -> Icons.AutoMirrored.Filled.HelpOutline
     AgentTools.WRITE_FILE -> Icons.AutoMirrored.Filled.NoteAdd
     AgentTools.EDIT_FILE -> Icons.Default.Edit
     AgentTools.DELETE_FILE -> Icons.Default.DeleteOutline

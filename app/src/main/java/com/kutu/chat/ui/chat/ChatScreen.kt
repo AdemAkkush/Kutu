@@ -873,6 +873,7 @@ private fun MessageList(
                             onVersion = { vm.switchVersion(m.id, it) },
                             onContinue = vm::continueMessage,
                             onApproval = vm::respondApproval,
+                            onAnswerQuestion = vm::answerQuestion,
                             onUndoTool = { toolId -> vm.undoToolChange(m.id, toolId, onUndoFeedback) },
                         )
                     }

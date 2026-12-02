@@ -46,8 +46,8 @@ object ContextBuilder {
         source: AttachmentSource? = null,
     ): List<ChatMessageDto> {
         val system = buildSystemPrompt(settings, chat, memories, now)
-        // Belgeler bağlamın en fazla %60'ını doldurur; fazlası için soruyla ilgili bölümler seçilir.
-        val docChars = (settings.contextTokens * 3 * DOC_SHARE).toInt()
+        // Belgeler bağlamın en fazla %60'ını doldurur; 1M'a kadar bağlamlarda taşma ve bellek şişmesini önler.
+        val docChars = (settings.contextTokens.toLong() * 3L * DOC_SHARE).toLong().coerceIn(6_000L, 450_000L).toInt()
         val usable = usableMessages(chat, history, source, docChars)
         val budget = (settings.contextTokens - TokenEstimator.estimate(system)).coerceAtLeast(1000)
         val trimmed = trimToBudget(usable, budget)
