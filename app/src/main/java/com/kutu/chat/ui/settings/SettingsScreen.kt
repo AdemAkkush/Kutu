@@ -207,8 +207,8 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
                 var tokenInput by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
                 var showGhToken by remember { mutableStateOf(false) }
                 Text(
-                    "Telefondaki projeleri GitHub ile senkronize etmek (klonla, pull, dal değiştir ve push) için " +
-                        "Personal Access Token (repo / Contents izni) ekleyin. Token cihazda şifreli saklanır.",
+                    "GitHub hesabınıza bağlanıp hem herkese açık hem de özel (private) depolarınızı klonlamak, çekmek ve push yapmak için " +
+                        "aşağıdan 'repo' izinli token oluşturup yapıştırın. Token Android Keystore'da şifreli saklanır.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -236,9 +236,17 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
                     ) { Text(if (vm.githubTesting) "Sınanıyor…" else "Bağlantıyı sına") }
                     TextButton(onClick = {
                         runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/tokens")))
+                            context.startActivity(
+                                Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://github.com/settings/tokens/new?scopes=repo&description=Kutu+Android"),
+                                ),
+                            )
                         }
-                    }) { Text("Token oluştur") }
+                    }) { Text("Token oluştur (özel repo)") }
+                    if (settings.githubToken.isNotBlank()) {
+                        TextButton(onClick = { tokenInput = ""; vm.disconnectGitHub() }) { Text("Çıkış") }
+                    }
                 }
                 val ghStatus = vm.githubStatus
                 when {
@@ -248,7 +256,7 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
                         color = if (ghStatus.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     )
                     settings.githubUser.isNotBlank() && settings.githubToken.isNotBlank() -> Text(
-                        "Bağlı hesap: @${settings.githubUser}",
+                        "Bağlı hesap: @${settings.githubUser} (özel + açık depolar)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                     )

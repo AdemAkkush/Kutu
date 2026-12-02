@@ -205,4 +205,36 @@ class GitHubSyncTest {
         assertTrue(res.modelOutput.contains("AdemAkkush/Kutu"))
         assertTrue(res.modelOutput.contains("+ hello.kt"))
     }
+
+    @Test fun verifyTokenCountsPrivateReposAndDetectsMissingRepoScope() = runTest {
+        // Klasik token 'repo' kapsamıyla: özel repolar dahil sayılır, uyarı yok.
+        server.enqueue(
+            MockResponse()
+                .addHeader("X-OAuth-Scopes", "repo, read:user")
+                .setBody("""{"login":"AdemAkkush"}"""),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """[
+                    {"name":"Kutu","full_name":"AdemAkkush/Kutu","private":false,"default_branch":"master","owner":{"login":"AdemAkkush"}},
+                    {"name":"SecretApp","full_name":"AdemAkkush/SecretApp","private":true,"default_branch":"main","owner":{"login":"AdemAkkush"}}
+                ]""",
+            ),
+        )
+        val ok = sync.api.verifyToken("ghp_full")
+        assertEquals("AdemAkkush", ok.user.login)
+        assertEquals(2, ok.totalRepos)
+        assertEquals(1, ok.privateRepos)
+        assertFalse(ok.missingClassicPrivateScope)
+
+        // Sadece public_repo kapsamlı token: eksik özel repo izni uyarısı verir.
+        server.enqueue(
+            MockResponse()
+                .addHeader("X-OAuth-Scopes", "public_repo")
+                .setBody("""{"login":"AdemAkkush"}"""),
+        )
+        server.enqueue(MockResponse().setBody("[]"))
+        val limited = sync.api.verifyToken("ghp_limited")
+        assertTrue(limited.missingClassicPrivateScope)
+    }
 }

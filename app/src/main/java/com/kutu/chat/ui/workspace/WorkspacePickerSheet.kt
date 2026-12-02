@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kutu.chat.data.github.GitHubApi
+import com.kutu.chat.data.github.GitHubBranch
 import com.kutu.chat.data.github.GitHubRepo
 import com.kutu.chat.data.github.GitHubSyncManager
 import com.kutu.chat.data.workspace.ProjectTemplate
@@ -72,11 +73,13 @@ fun WorkspacePickerSheet(
     hasAllFilesAccess: Boolean,
     error: String?,
     githubToken: String = "",
+    githubUser: String = "",
     githubSync: GitHubSyncManager? = null,
     cloningGitHub: Boolean = false,
     onSelectWorkspace: (WorkspaceRef) -> Unit,
     onCreateInternal: (String, ProjectTemplate) -> Unit,
     onCloneGitHub: (owner: String, repo: String, branch: String) -> Unit = { _, _, _ -> },
+    onOpenGitHubSettings: () -> Unit = {},
     onDeleteInternal: (WorkspaceRef) -> Unit,
     onPickSafFolder: () -> Unit,
     onOpenDirectPath: (String) -> Unit,
@@ -93,7 +96,11 @@ fun WorkspacePickerSheet(
     var cloneRepoInput by remember { mutableStateOf("") }
     var cloneBranchInput by remember { mutableStateOf("main") }
     var cloneError by remember { mutableStateOf<String?>(null) }
+    var repoQuery by remember { mutableStateOf("") }
+    var privateOnly by remember { mutableStateOf(false) }
+    var loadingRepos by remember { mutableStateOf(false) }
     var userRepos by remember { mutableStateOf<List<GitHubRepo>>(emptyList()) }
+    var repoBranches by remember { mutableStateOf<List<GitHubBranch>>(emptyList()) }
     var showDirectInput by remember { mutableStateOf(false) }
     var directPath by remember {
         mutableStateOf(
@@ -103,7 +110,20 @@ fun WorkspacePickerSheet(
 
     LaunchedEffect(showClone, githubToken) {
         if (showClone && githubToken.isNotBlank() && githubSync != null && userRepos.isEmpty()) {
-            runCatching { githubSync.api.listRepos(githubToken) }.onSuccess { userRepos = it }
+            loadingRepos = true
+            runCatching { githubSync.api.listRepos(githubToken) }
+                .onSuccess { userRepos = it }
+                .onFailure { cloneError = it.message }
+            loadingRepos = false
+        }
+    }
+
+    fun loadBranchesFor(fullName: String) {
+        val parsed = GitHubApi.parseOwnerRepo(fullName) ?: return
+        val sync = githubSync ?: return
+        scope.launch {
+            runCatching { sync.api.listBranches(githubToken, parsed.first, parsed.second) }
+                .onSuccess { repoBranches = it }
         }
     }
 
@@ -172,7 +192,7 @@ fun WorkspacePickerSheet(
             ) {
                 Icon(Icons.Default.CloudDownload, null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("GitHub'dan klonla (Pull / Push destekli)")
+                Text("GitHub'dan klonla (özel + açık depolar)")
             }
 
             if (showClone) {
@@ -182,12 +202,103 @@ fun WorkspacePickerSheet(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("GitHub deposunu telefona klonla", style = MaterialTheme.typography.titleSmall)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("GitHub deposunu telefona klonla", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    if (githubUser.isNotBlank()) "Bağlı hesap: @$githubUser"
+                                    else if (githubToken.isNotBlank()) "GitHub token bağlı"
+                                    else "Özel (private) depolarınız için GitHub hesabınızı bağlayın.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (githubToken.isBlank()) {
+                                TextButton(onClick = { onDismiss(); onOpenGitHubSettings() }) { Text("Hesap bağla") }
+                            }
+                        }
+
+                        if (loadingRepos) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                Text("Depolarınız yükleniyor…", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+
+                        if (userRepos.isNotEmpty()) {
+                            OutlinedTextField(
+                                value = repoQuery,
+                                onValueChange = { repoQuery = it },
+                                label = { Text("Depolarınızda ara (${userRepos.size} repo)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            val privateCount = remember(userRepos) { userRepos.count { it.private } }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = !privateOnly,
+                                    onClick = { privateOnly = false },
+                                    label = { Text("Tümü (${userRepos.size})") },
+                                )
+                                FilterChip(
+                                    selected = privateOnly,
+                                    onClick = { privateOnly = true },
+                                    label = { Text("🔒 Özel ($privateCount)") },
+                                )
+                            }
+                            val filtered = remember(userRepos, repoQuery, privateOnly) {
+                                val q = repoQuery.trim()
+                                userRepos.filter { r ->
+                                    (!privateOnly || r.private) &&
+                                        (q.isEmpty() || r.fullName.contains(q, ignoreCase = true) || r.description.orEmpty().contains(q, ignoreCase = true))
+                                }.take(20)
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                filtered.forEach { r ->
+                                    val isSelected = cloneRepoInput.equals(r.fullName, ignoreCase = true)
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).clickable {
+                                            cloneRepoInput = r.fullName
+                                            cloneBranchInput = r.defaultBranch
+                                            cloneError = null
+                                            repoBranches = emptyList()
+                                            loadBranchesFor(r.fullName)
+                                        },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    (if (r.private) "🔒 " else "") + r.fullName,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    "Dal: ${r.defaultBranch}" + (r.description?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (isSelected) Icon(Icons.Default.CheckCircle, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         OutlinedTextField(
                             value = cloneRepoInput,
                             onValueChange = { cloneRepoInput = it; cloneError = null },
                             label = { Text("Depo (sahip/depo veya URL)") },
-                            placeholder = { Text("AdemAkkush/Kutu") },
+                            placeholder = { Text("AdemAkkush/ozel-repo") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -195,24 +306,20 @@ fun WorkspacePickerSheet(
                             value = cloneBranchInput,
                             onValueChange = { cloneBranchInput = it },
                             label = { Text("Dal (branch)") },
-                            placeholder = { Text("main veya ccr-…") },
+                            placeholder = { Text("main, master veya dal adı") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        if (userRepos.isNotEmpty()) {
+                        if (repoBranches.isNotEmpty()) {
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                userRepos.take(10).forEach { r ->
+                                repoBranches.forEach { b ->
                                     FilterChip(
-                                        selected = cloneRepoInput == r.fullName,
-                                        onClick = {
-                                            cloneRepoInput = r.fullName
-                                            cloneBranchInput = r.defaultBranch
-                                            cloneError = null
-                                        },
-                                        label = { Text(r.name + if (r.private) " 🔒" else "") },
+                                        selected = cloneBranchInput == b.name,
+                                        onClick = { cloneBranchInput = b.name },
+                                        label = { Text(b.name) },
                                     )
                                 }
                             }

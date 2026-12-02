@@ -526,16 +526,24 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         githubTesting = true
         githubStatus = null
         viewModelScope.launch {
-            runCatching { c.github.api.getUser(token) }
-                .onSuccess { user ->
-                    c.settings.update { it.copy(githubToken = token, githubUser = user.login) }
-                    githubStatus = "Bağlantı başarılı: @${user.login}"
+            runCatching { c.github.api.verifyToken(token) }
+                .onSuccess { info ->
+                    c.settings.update { it.copy(githubToken = token, githubUser = info.user.login) }
+                    val warn = if (info.missingClassicPrivateScope) {
+                        "\nUyarı: Bu token'da 'repo' izni yok; özel (private) depolar görünmeyebilir."
+                    } else ""
+                    githubStatus = "Bağlandı: @${info.user.login} · ${info.totalRepos} repo (${info.privateRepos} özel)$warn"
                 }
                 .onFailure { e ->
                     githubStatus = "Hata: ${e.message ?: e.javaClass.simpleName}"
                 }
             githubTesting = false
         }
+    }
+
+    fun disconnectGitHub() {
+        c.settings.update { it.copy(githubToken = "", githubUser = "") }
+        githubStatus = null
     }
 
     fun exportBackup(uri: Uri) = runBackup("Yedek alındı.") {

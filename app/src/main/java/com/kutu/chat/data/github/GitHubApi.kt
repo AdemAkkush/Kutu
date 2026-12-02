@@ -97,11 +97,22 @@ data class TreeUpdateEntry(
     val sha: String?,
 )
 
+data class GitHubAuthInfo(
+    val user: GitHubUser,
+    val scopes: Set<String>,
+    val totalRepos: Int,
+    val privateRepos: Int,
+) {
+    /** Klasik PAT'ta 'repo' kapsamı eksikse uyar (fine-grained token'larda X-OAuth-Scopes boş döner). */
+    val missingClassicPrivateScope: Boolean
+        get() = scopes.isNotEmpty() && "repo" !in scopes
+}
+
 class GitHubException(message: String, val code: Int = 0) : IOException(message)
 
 /**
  * GitHub REST + Git Data API v3 istemcisi (OkHttp tabanlı, harici native git gerektirmez).
- * Depo listeleme, dal seçimi, tek istekte zipball klonlama, artımlı pull ve atomik çoklu dosya commit+push destekler.
+ * Depo listeleme (özel + herkese açık), dal seçimi, tek istekte zipball klonlama, artımlı pull ve atomik çoklu dosya commit+push destekler.
  */
 class GitHubApi(
     private val baseUrl: String = DEFAULT_BASE_URL,
@@ -133,10 +144,33 @@ class GitHubApi(
         return NvidiaApi.JSON.decodeFromString(raw)
     }
 
+    /** Token'ı doğrular, `X-OAuth-Scopes` başlığını okur ve erişilebilen toplam/özel depo sayısını döndürür. */
+    suspend fun verifyToken(token: String): GitHubAuthInfo = withContext(Dispatchers.IO) {
+        if (token.isBlank()) throw GitHubException("GitHub token girilmemiş.")
+        val (user, scopes) = client.newCall(req("/user", token).get().build()).execute().use { res ->
+            val body = res.body?.string().orEmpty()
+            if (!res.isSuccessful) throw toError(res.code, body)
+            val parsed = NvidiaApi.JSON.decodeFromString<GitHubUser>(body)
+            val scopeHeader = res.header("X-OAuth-Scopes").orEmpty()
+            val scopeSet = scopeHeader.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            parsed to scopeSet
+        }
+        val repos = runCatching { listRepos(token) }.getOrDefault(emptyList())
+        GitHubAuthInfo(
+            user = user,
+            scopes = scopes,
+            totalRepos = repos.size,
+            privateRepos = repos.count { it.private },
+        )
+    }
+
     suspend fun listRepos(token: String): List<GitHubRepo> {
         if (token.isBlank()) throw GitHubException("Depoları listelemek için GitHub token gerekir.")
         val raw = executeString(
-            req("/user/repos?sort=updated&per_page=50&affiliation=owner,collaborator,organization_member", token).get().build(),
+            req(
+                "/user/repos?visibility=all&affiliation=owner,collaborator,organization_member&sort=updated&per_page=100",
+                token,
+            ).get().build(),
         )
         return NvidiaApi.JSON.decodeFromString(raw)
     }

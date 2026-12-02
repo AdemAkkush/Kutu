@@ -515,6 +515,7 @@ fun ChatScreen(
             hasAllFilesAccess = allFiles,
             error = vm.workspaceError,
             githubToken = settings.githubToken,
+            githubUser = settings.githubUser,
             githubSync = vm.github,
             cloningGitHub = vm.cloningGitHub,
             onSelectWorkspace = vm::attachWorkspace,
@@ -525,6 +526,7 @@ fun ChatScreen(
                     scope.launch { snackbar.showSnackbar(msg) }
                 }
             },
+            onOpenGitHubSettings = onOpenSettings,
             onDeleteInternal = vm::deleteInternalWorkspace,
             onPickSafFolder = {
                 try {
