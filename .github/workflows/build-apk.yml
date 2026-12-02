@@ -1,0 +1,109 @@
+name: Build Signed APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - ccr-ac13897d-66gjzs
+    paths-ignore:
+      - "README.md"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KUTU_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASS: ${{ secrets.KUTU_STORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KUTU_KEY_ALIAS }}
+          SECRET_KEY_PASS: ${{ secrets.KUTU_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$SECRET_STORE_PASS" ]; then
+            echo "Using repository secret keystore."
+            echo "$KEYSTORE_B64" | base64 --decode > kutu-release.jks
+            echo "KUTU_STORE_FILE=kutu-release.jks" >> "$GITHUB_ENV"
+            echo "KUTU_STORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
+            echo "KUTU_KEY_ALIAS=${SECRET_KEY_ALIAS:-kutu}" >> "$GITHUB_ENV"
+            echo "KUTU_KEY_PASSWORD=${SECRET_KEY_PASS:-$SECRET_STORE_PASS}" >> "$GITHUB_ENV"
+          else
+            echo "No secret keystore configured; generating release signing key for this build."
+            PASS=$(openssl rand -hex 16)
+            keytool -genkeypair -v \
+              -keystore kutu-release.jks \
+              -alias kutu \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$PASS" \
+              -keypass "$PASS" \
+              -dname "CN=Kutu Coding Agent, OU=Android, O=Kutu, C=TR"
+            echo "KUTU_STORE_FILE=kutu-release.jks" >> "$GITHUB_ENV"
+            echo "KUTU_STORE_PASSWORD=$PASS" >> "$GITHUB_ENV"
+            echo "KUTU_KEY_ALIAS=kutu" >> "$GITHUB_ENV"
+            echo "KUTU_KEY_PASSWORD=$PASS" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build signed release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease
+
+      - name: Verify APK signature and prepare artifact
+        run: |
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "Signed APK not found at $APK_PATH"
+            ls -la app/build/outputs/apk/release/
+            exit 1
+          fi
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1)
+          "$APKSIGNER" verify --verbose "$APK_PATH"
+          cp "$APK_PATH" kutu-agent-signed.apk
+          ls -lh kutu-agent-signed.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kutu-agent-signed-apk
+          path: kutu-agent-signed.apk
+          retention-days: 30
+
+      - name: Publish signed APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="latest-agent"
+          SHA_SHORT="${GITHUB_SHA::7}"
+          NOTES="Kutu Android Kodlama Ajanı + GitHub senkronizasyonu (otomatik R8 + imzalı release APK).
+          
+          - Commit: \`${SHA_SHORT}\` (\`${GITHUB_REF_NAME}\`)
+          - Çalışma alanı, canlı araç çağrıları, renkli diff onayı, geri alma (undo), shell ve GitHub Pull/Push içerir."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" kutu-agent-signed.apk --clobber
+            gh release edit "$TAG" --target "$GITHUB_REF_NAME" --title "Kutu Kodlama Ajanı (Son Sürüm)" --notes "$NOTES"
+          else
+            gh release create "$TAG" kutu-agent-signed.apk \
+              --target "$GITHUB_REF_NAME" \
+              --title "Kutu Kodlama Ajanı (Son Sürüm)" \
+              --notes "$NOTES" \
+              --prerelease
+          fi
