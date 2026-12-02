@@ -182,6 +182,38 @@ class AgentExtendedToolsTest {
         assertTrue(execReq.body.readUtf8().contains("./gradlew test"))
     }
 
+    @Test fun termuxBridgeAutoWakesOnConnectionRefusedAndRetriesExec() = runTest {
+        // Boş bir port bulup kapat: ilk bağlantı ConnectException fırlatır; autoStarter aynı portta sunucuyu ayağa kaldırır!
+        val lazyServer = MockWebServer()
+        lazyServer.start()
+        val port = lazyServer.port
+        lazyServer.shutdown()
+
+        var startedServer: MockWebServer? = null
+        var starterCalls = 0
+        try {
+            val bridge = TermuxBridge(
+                autoStarter = {
+                    starterCalls++
+                    val s = MockWebServer()
+                    s.enqueue(MockResponse().setBody("""{"ok":true,"tools":{"pkg":"/usr/bin/pkg","python":"/usr/bin/python"},"home":"/data/data/com.termux/files/home"}"""))
+                    s.enqueue(MockResponse().setBody("""{"exitCode":0,"stdout":"nodejs installed","stderr":"","timedOut":false,"durationMs":320}"""))
+                    s.start(port)
+                    startedServer = s
+                    true
+                },
+                wakePollDelayMs = 20L,
+                wakeMaxAttempts = 10,
+            )
+            val res = bridge.exec("http://127.0.0.1:$port", "tok", "pkg install -y nodejs")
+            assertEquals(1, starterCalls)
+            assertEquals(0, res.exitCode)
+            assertTrue(res.stdout.contains("nodejs installed"))
+        } finally {
+            startedServer?.shutdown()
+        }
+    }
+
     @Test fun githubActionsCiIssuesAndPrToolsWorkViaExecutor() = runTest {
         sync.linkWorkspace(projectDir.absolutePath, "AdemAkkush", "Kutu", "dev")
         val executor = AgentToolExecutor(

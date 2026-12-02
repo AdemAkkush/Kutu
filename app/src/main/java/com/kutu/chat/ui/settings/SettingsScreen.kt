@@ -274,15 +274,33 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
                 var termuxUrlInput by remember(settings.termuxUrl) { mutableStateOf(settings.termuxUrl) }
                 var showTermuxToken by remember { mutableStateOf(false) }
                 var copiedStep by remember { mutableStateOf<String?>(null) }
+                var runCmdGranted by remember { mutableStateOf(TermuxBridge.hasRunCommandPermission(context)) }
+                val termuxInstalled = remember { TermuxBridge.isTermuxInstalled(context) }
+                val termuxPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                    runCmdGranted = granted || TermuxBridge.hasRunCommandPermission(context)
+                }
 
                 Text(
                     "Telefonda doğrudan Gradle/APK derlemek, Python/Node/Git veya Android SDK çalıştırmak için Termux köprüsünü etkinleştirin. " +
-                        "Aşağıdaki kurulum komutlarını tek dokunuşla kopyalayıp Termux'a yapıştırmanız yeterlidir.",
+                        "Otomatik başlatma izni verildiğinde ajan ihtiyaç duyarsa Termux köprüsünü kendisi uyandırır ve eksik paketleri (pkg/pip/npm/sdkmanager) kurabilir.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 ToggleRow("Termux yerel derleme köprüsünü etkinleştir", settings.termuxEnabled) { v ->
                     vm.update { it.copy(termuxEnabled = v) }
+                }
+                if (termuxInstalled) {
+                    Text(
+                        if (runCmdGranted) "Otomatik uyandırma izni: açık (ajan gerektiğinde köprüyü kendisi başlatır)."
+                        else "Otomatik uyandırma izni: kapalı (köprü kapalıyken ajanın kendisinin başlatabilmesi için aşağıdan izin verin).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (runCmdGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (!runCmdGranted) {
+                        OutlinedButton(onClick = { termuxPermLauncher.launch(TermuxBridge.PERMISSION_RUN_COMMAND) }) {
+                            Text("Otomatik başlatma izni ver")
+                        }
+                    }
                 }
                 OutlinedTextField(
                     value = termuxUrlInput,
@@ -347,13 +365,13 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
                 OutlinedButton(
                     onClick = {
                         clipboard.setText(AnnotatedString(TermuxBridge.bridgeSetupCommand(settings.termuxToken)))
-                        copiedStep = "1. Köprü kurulum & başlatma komutu kopyalandı. Termux'a yapıştırıp Enter'a basın."
+                        copiedStep = "1. Köprü + otomatik uyandırma kurulum komutu kopyalandı. Termux'a yapıştırıp Enter'a basın."
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                     androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
-                    Text("1. Köprüyü kur & başlat", modifier = Modifier.weight(1f))
+                    Text("1. Köprüyü & otomatik uyandırmayı kur", modifier = Modifier.weight(1f))
                 }
                 OutlinedButton(
                     onClick = {

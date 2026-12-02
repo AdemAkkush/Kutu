@@ -295,13 +295,13 @@ object AgentTools {
                 ToolDefinition(
                     function = ToolFunctionDef(
                         name = TERMUX_RUN,
-                        description = "Telefondaki Termux yerel Linux ortamında derleme/test/araç komutu çalıştırır (java, gradle, python, node, npm, git, sdkmanager, aapt2 vb.).",
+                        description = "Telefondaki Termux yerel Linux ortamında derleme/test/paket kurulumu komutu çalıştırır (java, gradle, python, pip, node, npm, git, pkg install -y, sdkmanager, aapt2 vb.). Köprü kapalıysa Kutu otomatik uyandırır.",
                         parameters = schema(
                             required = listOf("command"),
                             props = mapOf(
-                                "command" to prop("string", "Termux içinde çalıştırılacak kabuk komutu (örn. './gradlew test', 'python main.py', 'npm test')."),
+                                "command" to prop("string", "Termux içinde çalıştırılacak kabuk komutu (örn. './gradlew test', 'pkg install -y nodejs', 'pip install pytest', 'npm test')."),
                                 "cwd" to prop("string", "İsteğe bağlı çalışma dizini (boş bırakılırsa proje yolu veya Termux ev dizini kullanılır)."),
-                                "timeout_sec" to prop("integer", "Zaman aşımı saniyesi (5-300, varsayılan: 120)."),
+                                "timeout_sec" to prop("integer", "Zaman aşımı saniyesi (5-600, varsayılan: 180; paket kurulumu/derleme için 300-600 verilebilir)."),
                             ),
                         ),
                     ),
@@ -950,7 +950,7 @@ class AgentToolExecutor(
     private suspend fun execTermuxRun(args: JsonObject): ToolExecutionResult {
         val bridge = termuxBridge ?: return ToolExecutionResult(false, "Termux köprüsü etkin değil.", "Termux etkin değil.")
         val cmd = args.str("command").trim()
-        val timeout = args.int("timeout_sec", 120)
+        val timeout = args.int("timeout_sec", 180)
         val defaultCwd = backend.nativeDir?.absolutePath?.takeIf { it.startsWith("/storage/") || it.startsWith("/sdcard/") }.orEmpty()
         val cwd = args.str("cwd").trim().ifBlank { defaultCwd }
         val res = bridge.exec(termuxUrl, termuxToken, cmd, cwd, timeout)
@@ -1115,7 +1115,7 @@ object AgentSystemPrompt {
         append("- Kök yol: `$rootPath`\n")
         append("- Kabuk (run_shell): ").append(if (hasShell) "Etkin (/system/bin/sh, çalışma dizini proje kökü)" else "Devre dışı (SAF klasörü — yalnızca dosya araçları etkin)").append('\n')
         if (hasTermux) {
-            append("- Yerel Termux Derleme Ortamı (`termux_run`): Etkin! Telefonda kurulu java, gradle, python, node, npm, git, Android SDK gibi derleme/test komutlarını `termux_run` ile çalıştırabilirsin.\n")
+            append("- Yerel Termux Derleme Ortamı (`termux_run`): Etkin! Köprü kapalıysa Kutu onu otomatik uyandırır. Telefonda java, gradle, python, node, npm, git, Android SDK gibi derleme/test komutlarını çalıştırabilir; eksik bir araç/paket varsa `pkg install -y <paket>`, `pip install`, `npm install` veya `sdkmanager` ile kendin kurabilirsin (kurulum/derleme için `timeout_sec: 300`–`600` verebilirsin).\n")
         }
         if (githubRepo.isNotBlank()) {
             append("- Bağlı GitHub deposu: `$githubRepo` (dal: `$githubBranch`). `github_status`, `github_pull`, `github_push`, `github_ci_status`, `github_ci_logs`, `github_run_workflow`, `github_issues` ve `github_create_pr` araçlarını kullanabilirsin.\n")

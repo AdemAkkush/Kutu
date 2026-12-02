@@ -554,13 +554,13 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         termuxTesting = true
         termuxStatus = null
         viewModelScope.launch {
-            runCatching { c.termux.health(url, token) }
+            runCatching { c.termux.health(url, token, autoWake = true) }
                 .onSuccess { info ->
                     val tools = info.tools.keys.sorted().joinToString(", ")
                     termuxStatus = if (tools.isNotBlank()) {
                         "Bağlandı · Algılanan araçlar: $tools"
                     } else {
-                        "Bağlandı · Henüz derleme aracı algılanmadı (2. adımı çalıştırın)."
+                        "Bağlandı · Henüz derleme aracı algılanmadı (ajan gerektiğinde pkg ile kurabilir)."
                     }
                 }
                 .onFailure { e ->

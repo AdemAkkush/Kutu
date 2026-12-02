@@ -36,7 +36,7 @@ class AppContainer(val app: Application) {
     val workspaces = WorkspaceManager(app)
     val checkpoints = CheckpointStore(app)
     val github = GitHubSyncManager(app)
-    val termux = TermuxBridge()
+    val termux = TermuxBridge(autoStarter = TermuxBridge.androidAutoStarter(app))
     val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux)
     val backup = BackupManager(db, attachments)
     val speaker by lazy { Speaker(app, settings, scope, AiSpeech(RivaTtsService(), settings)) }
