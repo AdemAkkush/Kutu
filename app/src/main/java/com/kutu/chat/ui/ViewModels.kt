@@ -546,6 +546,38 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         githubStatus = null
     }
 
+    var termuxTesting by mutableStateOf(false)
+    var termuxStatus by mutableStateOf<String?>(null)
+
+    fun testTermuxBridge(url: String, token: String) {
+        if (termuxTesting) return
+        termuxTesting = true
+        termuxStatus = null
+        viewModelScope.launch {
+            runCatching { c.termux.health(url, token) }
+                .onSuccess { info ->
+                    val tools = info.tools.keys.sorted().joinToString(", ")
+                    termuxStatus = if (tools.isNotBlank()) {
+                        "Bağlandı · Algılanan araçlar: $tools"
+                    } else {
+                        "Bağlandı · Henüz derleme aracı algılanmadı (2. adımı çalıştırın)."
+                    }
+                }
+                .onFailure { e ->
+                    termuxStatus = "Hata: ${e.message ?: "Termux köprüsüne bağlanılamadı"}"
+                }
+            termuxTesting = false
+        }
+    }
+
+    fun regenerateTermuxToken() {
+        val chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        val rng = java.security.SecureRandom()
+        val token = buildString(24) { repeat(24) { append(chars[rng.nextInt(chars.length)]) } }
+        c.settings.update { it.copy(termuxToken = token) }
+        termuxStatus = "Yeni güvenlik anahtarı oluşturuldu. Termux köprü komutunu yeniden kopyalayıp çalıştırın."
+    }
+
     fun exportBackup(uri: Uri) = runBackup("Yedek alındı.") {
         val out = c.app.contentResolver.openOutputStream(uri) ?: throw BackupException("Dosya yazılamadı.")
         out.use { c.backup.export(it) }

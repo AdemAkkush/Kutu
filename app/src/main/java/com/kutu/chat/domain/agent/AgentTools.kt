@@ -53,16 +53,27 @@ object AgentTools {
     const val READ_FILE = "read_file"
     const val SEARCH_FILES = "search_files"
     const val FIND_FILES = "find_files"
+    const val CODE_OUTLINE = "code_outline"
+    const val WEB_FETCH = "web_fetch"
     const val WRITE_FILE = "write_file"
     const val EDIT_FILE = "edit_file"
     const val DELETE_FILE = "delete_file"
     const val MOVE_FILE = "move_file"
     const val RUN_SHELL = "run_shell"
+    const val TERMUX_RUN = "termux_run"
     const val GITHUB_STATUS = "github_status"
     const val GITHUB_PULL = "github_pull"
     const val GITHUB_PUSH = "github_push"
+    const val GITHUB_CI_STATUS = "github_ci_status"
+    const val GITHUB_CI_LOGS = "github_ci_logs"
+    const val GITHUB_RUN_WORKFLOW = "github_run_workflow"
+    const val GITHUB_ISSUES = "github_issues"
+    const val GITHUB_CREATE_PR = "github_create_pr"
 
-    val MUTATING_TOOLS = setOf(WRITE_FILE, EDIT_FILE, DELETE_FILE, MOVE_FILE, RUN_SHELL, GITHUB_PULL, GITHUB_PUSH)
+    val MUTATING_TOOLS = setOf(
+        WRITE_FILE, EDIT_FILE, DELETE_FILE, MOVE_FILE, RUN_SHELL, TERMUX_RUN,
+        GITHUB_PULL, GITHUB_PUSH, GITHUB_RUN_WORKFLOW, GITHUB_CREATE_PR,
+    )
 
     fun isMutating(name: String): Boolean = name in MUTATING_TOOLS
 
@@ -71,14 +82,22 @@ object AgentTools {
         READ_FILE -> "Dosya oku"
         SEARCH_FILES -> "Dosyalarda ara"
         FIND_FILES -> "Dosya bul"
+        CODE_OUTLINE -> "Kod haritası"
+        WEB_FETCH -> "Web dokümanı oku"
         WRITE_FILE -> "Dosya yaz"
         EDIT_FILE -> "Dosya düzenle"
         DELETE_FILE -> "Dosya sil"
         MOVE_FILE -> "Dosya taşı"
         RUN_SHELL -> "Komut çalıştır"
+        TERMUX_RUN -> "Termux komutu"
         GITHUB_STATUS -> "GitHub durumu"
         GITHUB_PULL -> "GitHub'dan çek (Pull)"
         GITHUB_PUSH -> "GitHub'a gönder (Push)"
+        GITHUB_CI_STATUS -> "GitHub Actions CI durumu"
+        GITHUB_CI_LOGS -> "GitHub Actions hata günlüğü"
+        GITHUB_RUN_WORKFLOW -> "GitHub Actions derleme başlat"
+        GITHUB_ISSUES -> "GitHub Issue listesi"
+        GITHUB_CREATE_PR -> "Pull Request oluştur"
         else -> name
     }
 
@@ -95,7 +114,11 @@ object AgentTools {
         }
     }
 
-    fun definitions(includeShell: Boolean = true, includeGitHub: Boolean = false): List<ToolDefinition> = buildList {
+    fun definitions(
+        includeShell: Boolean = true,
+        includeGitHub: Boolean = false,
+        includeTermux: Boolean = false,
+    ): List<ToolDefinition> = buildList {
         add(
             ToolDefinition(
                 function = ToolFunctionDef(
@@ -220,6 +243,36 @@ object AgentTools {
                 ),
             ),
         )
+        add(
+            ToolDefinition(
+                function = ToolFunctionDef(
+                    name = CODE_OUTLINE,
+                    description = "Bir dosya veya klasördeki sınıf, arayüz ve fonksiyon imzalarını satır numaralarıyla çıkarır (Kotlin, Java, Dart, Python, JS/TS, Go, Rust).",
+                    parameters = schema(
+                        required = emptyList(),
+                        props = mapOf(
+                            "path" to prop("string", "Dosya veya alt klasör göreli yolu (varsayılan: '.' proje kökü)."),
+                            "max_files" to prop("integer", "Klasör taranırken en fazla kaç dosya incelensin (varsayılan: 30)."),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        add(
+            ToolDefinition(
+                function = ToolFunctionDef(
+                    name = WEB_FETCH,
+                    description = "İnternetten dokümantasyon, API sayfası veya raw metin dosyası okur (yalnızca herkese açık http/https adresleri).",
+                    parameters = schema(
+                        required = listOf("url"),
+                        props = mapOf(
+                            "url" to prop("string", "Okunacak https:// URL adresi."),
+                            "max_chars" to prop("integer", "En fazla karakter sayısı (varsayılan: 12000)."),
+                        ),
+                    ),
+                ),
+            ),
+        )
         if (includeShell) {
             add(
                 ToolDefinition(
@@ -231,6 +284,24 @@ object AgentTools {
                             props = mapOf(
                                 "command" to prop("string", "Çalıştırılacak kabuk komutu."),
                                 "timeout_sec" to prop("integer", "Zaman aşımı saniyesi (1-60, varsayılan: 20)."),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
+        if (includeTermux) {
+            add(
+                ToolDefinition(
+                    function = ToolFunctionDef(
+                        name = TERMUX_RUN,
+                        description = "Telefondaki Termux yerel Linux ortamında derleme/test/araç komutu çalıştırır (java, gradle, python, node, npm, git, sdkmanager, aapt2 vb.).",
+                        parameters = schema(
+                            required = listOf("command"),
+                            props = mapOf(
+                                "command" to prop("string", "Termux içinde çalıştırılacak kabuk komutu (örn. './gradlew test', 'python main.py', 'npm test')."),
+                                "cwd" to prop("string", "İsteğe bağlı çalışma dizini (boş bırakılırsa proje yolu veya Termux ev dizini kullanılır)."),
+                                "timeout_sec" to prop("integer", "Zaman aşımı saniyesi (5-300, varsayılan: 120)."),
                             ),
                         ),
                     ),
@@ -275,6 +346,82 @@ object AgentTools {
                     ),
                 ),
             )
+            add(
+                ToolDefinition(
+                    function = ToolFunctionDef(
+                        name = GITHUB_CI_STATUS,
+                        description = "GitHub Actions derleme ve test (CI) koşularının durumunu, işlerini ve başarısız adımlarını listeler.",
+                        parameters = schema(
+                            required = emptyList(),
+                            props = mapOf(
+                                "branch" to prop("string", "Dal adı (boşsa aktif dal)."),
+                                "limit" to prop("integer", "Kaç son koşu listelensin (1-10, varsayılan: 5)."),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            add(
+                ToolDefinition(
+                    function = ToolFunctionDef(
+                        name = GITHUB_CI_LOGS,
+                        description = "Başarısız (veya belirtilen) bir GitHub Actions işinin derleme/test hata günlüğünü indirip okur.",
+                        parameters = schema(
+                            required = emptyList(),
+                            props = mapOf(
+                                "run_id" to prop("integer", "Koşu kimliği (boş bırakılırsa en son başarısız/güncel koşu seçilir)."),
+                                "job_id" to prop("integer", "İş kimliği (boş bırakılırsa başarısız iş otomatik seçilir)."),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            add(
+                ToolDefinition(
+                    function = ToolFunctionDef(
+                        name = GITHUB_RUN_WORKFLOW,
+                        description = "GitHub Actions iş akışını (derleme/test/APK) aktif dal üzerinde manuel tetikler.",
+                        parameters = schema(
+                            required = listOf("workflow"),
+                            props = mapOf(
+                                "workflow" to prop("string", "İş akışı dosya adı (örn. 'build-apk.yml') veya sayısal kimliği; 'list' yazılırsa mevcut iş akışlarını listeler."),
+                                "branch" to prop("string", "Dal adı (boşsa aktif dal)."),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            add(
+                ToolDefinition(
+                    function = ToolFunctionDef(
+                        name = GITHUB_ISSUES,
+                        description = "Bağlı GitHub deposundaki açık veya kapalı Issue kayıtlarını listeler.",
+                        parameters = schema(
+                            required = emptyList(),
+                            props = mapOf(
+                                "state" to prop("string", "open, closed veya all (varsayılan: open)."),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+            add(
+                ToolDefinition(
+                    function = ToolFunctionDef(
+                        name = GITHUB_CREATE_PR,
+                        description = "Aktif daldan hedef dala yeni bir GitHub Pull Request oluşturur.",
+                        parameters = schema(
+                            required = listOf("title", "base"),
+                            props = mapOf(
+                                "title" to prop("string", "Pull Request başlığı."),
+                                "body" to prop("string", "Değişiklik açıklaması (Markdown)."),
+                                "base" to prop("string", "Hedef dal (örn. 'main' veya 'master')."),
+                                "head" to prop("string", "Kaynak dal (boşsa aktif dal)."),
+                            ),
+                        ),
+                    ),
+                ),
+            )
         }
     }
 }
@@ -286,6 +433,9 @@ class AgentToolExecutor(
     private val workspaceUri: String = "",
     private val githubSync: GitHubSyncManager? = null,
     private val githubToken: String = "",
+    private val termuxBridge: TermuxBridge? = null,
+    private val termuxUrl: String = "",
+    private val termuxToken: String = "",
 ) {
     private fun JsonObject.str(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
     private fun JsonObject.int(key: String, default: Int): Int = (this[key] as? JsonPrimitive)?.intOrNull ?: default
@@ -469,6 +619,96 @@ class AgentToolExecutor(
                         mutating = true, preError = preErr,
                     )
                 }
+                AgentTools.CODE_OUTLINE -> {
+                    val p = args.str("path").ifBlank { "." }
+                    PreparedToolCall(toolCallId, name, args, rawArgs, p, "Kod haritası: $p", mutating = false)
+                }
+                AgentTools.WEB_FETCH -> {
+                    val url = args.str("url").trim()
+                    val preErr = if (url.isBlank()) "url boş olamaz." else null
+                    PreparedToolCall(toolCallId, name, args, rawArgs, url.take(70), "URL: $url", mutating = false, preError = preErr)
+                }
+                AgentTools.TERMUX_RUN -> {
+                    val cmd = args.str("command").trim()
+                    val danger = ShellRunner.checkDangerous(cmd)
+                    val preErr = when {
+                        danger != null -> danger
+                        termuxBridge == null || termuxUrl.isBlank() ->
+                            "Termux köprüsü etkin değil. Ayarlar → Termux & Yerel Derleme bölümünden etkinleştirin."
+                        else -> null
+                    }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = cmd.take(80),
+                        detail = "Termux $ $cmd",
+                        mutating = true, preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_CI_STATUS -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val br = args.str("branch").ifBlank { link?.branch.orEmpty() }
+                    val preErr = if (link == null) "Bu çalışma alanı bir GitHub deposuna bağlı değil." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = link?.let { "${it.fullName} ($br)" } ?: "CI durumu",
+                        detail = "GitHub Actions koşuları sorgulanacak", mutating = false, preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_CI_LOGS -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val preErr = if (link == null) "Bu çalışma alanı bir GitHub deposuna bağlı değil." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = link?.let { "${it.fullName} hata günlüğü" } ?: "CI günlüğü",
+                        detail = "GitHub Actions iş günlüğü okunacak", mutating = false, preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_RUN_WORKFLOW -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val wf = args.str("workflow").trim()
+                    val br = args.str("branch").ifBlank { link?.branch.orEmpty() }
+                    val listOnly = wf.equals("list", ignoreCase = true) || wf.isBlank()
+                    val preErr = when {
+                        link == null -> "Bu çalışma alanı bir GitHub deposuna bağlı değil."
+                        !listOnly && githubToken.isBlank() -> "İş akışı tetiklemek için GitHub token gerekir."
+                        else -> null
+                    }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = if (listOnly) "${link?.fullName.orEmpty()} iş akışları" else "$wf ($br)",
+                        detail = if (listOnly) "Depodaki GitHub Actions iş akışları listelenecek" else "GitHub Actions iş akışı tetiklenecek: $wf · Dal: $br",
+                        mutating = !listOnly, preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_ISSUES -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val state = args.str("state").ifBlank { "open" }
+                    val preErr = if (link == null) "Bu çalışma alanı bir GitHub deposuna bağlı değil." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "${link?.fullName.orEmpty()} ($state)",
+                        detail = "Issue listesi alınacak", mutating = false, preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_CREATE_PR -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val title = args.str("title").trim()
+                    val base = args.str("base").trim().ifBlank { "main" }
+                    val head = args.str("head").trim().ifBlank { link?.branch.orEmpty() }
+                    val preErr = when {
+                        link == null -> "Bu çalışma alanı bir GitHub deposuna bağlı değil."
+                        githubToken.isBlank() -> "Pull Request oluşturmak için GitHub token gerekir."
+                        title.isBlank() -> "PR başlığı (title) boş olamaz."
+                        head == base -> "Kaynak dal ($head) ile hedef dal ($base) aynı olamaz."
+                        else -> null
+                    }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "$head → $base: ${title.take(50)}",
+                        detail = "Pull Request açılacak:\nBaşlık: $title\nDal: $head → $base",
+                        mutating = true, preError = preErr,
+                    )
+                }
                 else -> PreparedToolCall(
                     toolCallId, name, args, rawArgs, name, name, mutating = false,
                     preError = "Bilinmeyen araç: $name",
@@ -493,14 +733,22 @@ class AgentToolExecutor(
                 AgentTools.READ_FILE -> execReadFile(p.args)
                 AgentTools.SEARCH_FILES -> execSearchFiles(p.args)
                 AgentTools.FIND_FILES -> execFindFiles(p.args)
+                AgentTools.CODE_OUTLINE -> execCodeOutline(p.args)
+                AgentTools.WEB_FETCH -> execWebFetch(p.args)
                 AgentTools.WRITE_FILE -> execWriteFile(p)
                 AgentTools.EDIT_FILE -> execEditFile(p)
                 AgentTools.DELETE_FILE -> execDeleteFile(p)
                 AgentTools.MOVE_FILE -> execMoveFile(p)
                 AgentTools.RUN_SHELL -> execRunShell(p.args)
+                AgentTools.TERMUX_RUN -> execTermuxRun(p.args)
                 AgentTools.GITHUB_STATUS -> execGitHubStatus()
                 AgentTools.GITHUB_PULL -> execGitHubPull(p.args)
                 AgentTools.GITHUB_PUSH -> execGitHubPush(p.args)
+                AgentTools.GITHUB_CI_STATUS -> execGitHubCiStatus(p.args)
+                AgentTools.GITHUB_CI_LOGS -> execGitHubCiLogs(p.args)
+                AgentTools.GITHUB_RUN_WORKFLOW -> execGitHubRunWorkflow(p.args)
+                AgentTools.GITHUB_ISSUES -> execGitHubIssues(p.args)
+                AgentTools.GITHUB_CREATE_PR -> execGitHubCreatePr(p.args)
                 else -> ToolExecutionResult(false, "Bilinmeyen araç: ${p.name}", "Bilinmeyen araç: ${p.name}")
             }
         } catch (e: Exception) {
@@ -683,6 +931,137 @@ class AgentToolExecutor(
         return ToolExecutionResult(true, res.summary, res.summary)
     }
 
+    private suspend fun execCodeOutline(args: JsonObject): ToolExecutionResult {
+        val path = args.str("path")
+        val maxFiles = args.int("max_files", 30).coerceIn(1, 80)
+        val out = CodeOutline.outline(backend, path, maxFiles)
+        return ToolExecutionResult(true, out.take(MAX_TOOL_MODEL_CHARS), out.take(4000))
+    }
+
+    private suspend fun execWebFetch(args: JsonObject): ToolExecutionResult {
+        val url = args.str("url").trim()
+        val maxChars = args.int("max_chars", 12_000)
+        val res = WebFetch.fetch(url, maxChars = maxChars)
+        val header = "HTTP ${res.statusCode} · ${res.url}"
+        val full = "$header\n\n${res.text}"
+        return ToolExecutionResult(ok = res.statusCode in 200..299, modelOutput = full, displayOutput = full.take(4000))
+    }
+
+    private suspend fun execTermuxRun(args: JsonObject): ToolExecutionResult {
+        val bridge = termuxBridge ?: return ToolExecutionResult(false, "Termux köprüsü etkin değil.", "Termux etkin değil.")
+        val cmd = args.str("command").trim()
+        val timeout = args.int("timeout_sec", 120)
+        val defaultCwd = backend.nativeDir?.absolutePath?.takeIf { it.startsWith("/storage/") || it.startsWith("/sdcard/") }.orEmpty()
+        val cwd = args.str("cwd").trim().ifBlank { defaultCwd }
+        val res = bridge.exec(termuxUrl, termuxToken, cmd, cwd, timeout)
+        val header = "Termux çıkış kodu: ${res.exitCode} (${res.durationMs} ms)" + if (res.timedOut) " [zaman aşımı]" else ""
+        val combined = buildString {
+            append(header)
+            if (res.stdout.isNotBlank()) append("\n").append(res.stdout.trimEnd())
+            if (res.stderr.isNotBlank()) append("\n[stderr]\n").append(res.stderr.trimEnd())
+        }
+        return ToolExecutionResult(ok = res.exitCode == 0 && !res.timedOut, modelOutput = combined, displayOutput = combined.take(5000))
+    }
+
+    private suspend fun execGitHubCiStatus(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        val branch = args.str("branch").ifBlank { link.branch }
+        val limit = args.int("limit", 5).coerceIn(1, 10)
+        val runs = sync.api.listWorkflowRuns(githubToken, link.owner, link.repo, branch, limit)
+        if (runs.isEmpty()) {
+            val msg = "${link.fullName} ($branch) üzerinde GitHub Actions koşusu bulunamadı."
+            return ToolExecutionResult(true, msg, msg)
+        }
+        val out = buildString {
+            append("GitHub Actions — ${link.fullName} ($branch):\n")
+            for (r in runs) {
+                val state = r.conclusion ?: r.status
+                append("- #${r.id} [${state.uppercase()}] ${r.name} (${r.headSha.take(7)})\n")
+            }
+            val latest = runs.first()
+            val jobs = runCatching { sync.api.listRunJobs(githubToken, link.owner, link.repo, latest.id) }.getOrDefault(emptyList())
+            if (jobs.isNotEmpty()) {
+                append("\nSon koşu (#${latest.id}) işleri:\n")
+                for (j in jobs) {
+                    val jState = j.conclusion ?: j.status
+                    append("  • Job #${j.id} ${j.name}: ${jState.uppercase()}\n")
+                    j.steps.filter { it.conclusion == "failure" || it.status == "in_progress" }.forEach { st ->
+                        append("      - Adım ${st.number}: ${st.name} (${st.conclusion ?: st.status})\n")
+                    }
+                }
+            }
+        }.trimEnd()
+        return ToolExecutionResult(true, out, out)
+    }
+
+    private suspend fun execGitHubCiLogs(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        var jobId = (args["job_id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L
+        if (jobId == 0L) {
+            var runId = (args["run_id"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull() ?: 0L
+            if (runId == 0L) {
+                val runs = sync.api.listWorkflowRuns(githubToken, link.owner, link.repo, link.branch, 5)
+                val targetRun = runs.firstOrNull { it.conclusion == "failure" } ?: runs.firstOrNull()
+                    ?: return ToolExecutionResult(false, "İncelenecek GitHub Actions koşusu bulunamadı.", "Koşu yok.")
+                runId = targetRun.id
+            }
+            val jobs = sync.api.listRunJobs(githubToken, link.owner, link.repo, runId)
+            val targetJob = jobs.firstOrNull { it.conclusion == "failure" } ?: jobs.firstOrNull()
+                ?: return ToolExecutionResult(false, "Koşu #$runId için iş (job) bulunamadı.", "İş yok.")
+            jobId = targetJob.id
+        }
+        val logs = sync.api.getJobLogs(githubToken, link.owner, link.repo, jobId)
+        val out = "Job #$jobId Günlüğü:\n$logs"
+        return ToolExecutionResult(true, out, out.take(5000))
+    }
+
+    private suspend fun execGitHubRunWorkflow(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        val wf = args.str("workflow").trim()
+        if (wf.isBlank() || wf.equals("list", ignoreCase = true)) {
+            val list = sync.api.listWorkflows(githubToken, link.owner, link.repo)
+            val out = if (list.isEmpty()) "Depoda GitHub Actions iş akışı yok."
+            else list.joinToString("\n") { "- ${it.name}: ${it.path.substringAfterLast('/')} (id=${it.id}, ${it.state})" }
+            return ToolExecutionResult(true, out, out)
+        }
+        val branch = args.str("branch").ifBlank { link.branch }
+        sync.api.triggerWorkflow(githubToken, link.owner, link.repo, wf, branch)
+        val msg = "GitHub Actions iş akışı tetiklendi: $wf (${link.fullName} @ $branch). Durumu 'github_ci_status' ile izleyebilirsiniz."
+        return ToolExecutionResult(true, msg, msg)
+    }
+
+    private suspend fun execGitHubIssues(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        val state = args.str("state").ifBlank { "open" }
+        val issues = sync.api.listIssues(githubToken, link.owner, link.repo, state)
+        val out = if (issues.isEmpty()) {
+            "${link.fullName} deposunda ($state) issue bulunamadı."
+        } else {
+            issues.joinToString("\n\n") { i ->
+                val tags = if (i.labels.isEmpty()) "" else " [${i.labels.joinToString { it.name }}]"
+                val snippet = i.body?.trim()?.take(240)?.replace('\n', ' ').orEmpty()
+                "#${i.number} ${i.title}$tags" + if (snippet.isNotBlank()) "\n  $snippet" else ""
+            }
+        }
+        return ToolExecutionResult(true, out, out)
+    }
+
+    private suspend fun execGitHubCreatePr(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        val title = args.str("title").trim()
+        val body = args.str("body").trim()
+        val base = args.str("base").trim().ifBlank { "main" }
+        val head = args.str("head").trim().ifBlank { link.branch }
+        val pr = sync.api.createPullRequest(githubToken, link.owner, link.repo, title, body, head, base)
+        val msg = "Pull Request oluşturuldu: #${pr.number} ${pr.title}\n${pr.htmlUrl}"
+        return ToolExecutionResult(true, msg, msg)
+    }
+
     companion object {
         private const val MAX_TOOL_MODEL_CHARS = 24_000
 
@@ -729,31 +1108,37 @@ object AgentSystemPrompt {
         promptFallbackMode: Boolean = false,
         githubRepo: String = "",
         githubBranch: String = "",
+        hasTermux: Boolean = false,
     ): String = buildString {
         append("\n\n## Kodlama Ajanı Çalışma Alanı (Android)\n")
         append("Kullanıcının telefonundaki **$workspaceName** projesine doğrudan bağlı bir kodlama ajanısın.\n")
         append("- Kök yol: `$rootPath`\n")
         append("- Kabuk (run_shell): ").append(if (hasShell) "Etkin (/system/bin/sh, çalışma dizini proje kökü)" else "Devre dışı (SAF klasörü — yalnızca dosya araçları etkin)").append('\n')
-        if (githubRepo.isNotBlank()) {
-            append("- Bağlı GitHub deposu: `$githubRepo` (dal: `$githubBranch`). `github_status`, `github_pull` ve `github_push` araçlarıyla güncellemeleri çekip push yapabilirsin.\n")
+        if (hasTermux) {
+            append("- Yerel Termux Derleme Ortamı (`termux_run`): Etkin! Telefonda kurulu java, gradle, python, node, npm, git, Android SDK gibi derleme/test komutlarını `termux_run` ile çalıştırabilirsin.\n")
         }
+        if (githubRepo.isNotBlank()) {
+            append("- Bağlı GitHub deposu: `$githubRepo` (dal: `$githubBranch`). `github_status`, `github_pull`, `github_push`, `github_ci_status`, `github_ci_logs`, `github_run_workflow`, `github_issues` ve `github_create_pr` araçlarını kullanabilirsin.\n")
+        }
+        append("- Ek araçlar: `code_outline` (büyük projelerde hızlı sınıf/fonksiyon haritası) ve `web_fetch` (dokümantasyon/API okuma).\n")
         if (topEntries.isNotEmpty()) {
             append("- Proje özeti:\n")
             topEntries.take(30).forEach { append("  - ").append(it).append('\n') }
         }
         append("\n### Çalışma Kuralları\n")
-        append("1. Dosya içeriğini tahmin etme; düzenlemeden önce mutlaka `read_file`, `list_dir` veya `search_files` ile incele.\n")
+        append("1. Dosya içeriğini tahmin etme; büyük projelerde önce `code_outline`, `list_dir` veya `search_files` ile hedefi daralt, sonra `read_file` ile oku.\n")
         append("2. Küçük ve orta değişikliklerde tüm dosyayı baştan yazmak yerine `edit_file` aracını kullan.\n")
         append("3. Yeni dosya oluştururken veya küçük bir dosyayı baştan yazarken `write_file` kullan.\n")
         append("4. Kullanıcı bir değişikliği reddederse bunu saygıyla kabul et ve farklı bir yaklaşım öner.\n")
-        append("5. Değişiklik yaptıktan sonra kısa ve net biçimde hangi dosyaları nasıl değiştirdiğini özetle.\n")
+        append("5. Derleme/test hatası düzeltirken `github_ci_logs` veya `termux_run` ile gerçek hata çıktısını okuyup doğrula.\n")
         if (promptFallbackMode) {
             append("\n### Araç Çağırma Biçimi\n")
             append("Bu model yerel araç çağırma API'sini desteklemediği için araç çağırırken yanıtında aşağıdaki etiketi kullan:\n")
             append("<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"src/Main.kt\"}}</tool_call>\n")
-            append("Kullanılabilir araçlar: list_dir(path,depth), read_file(path,start_line,end_line), search_files(query,path,is_regex,glob), find_files(pattern,path), write_file(path,content), edit_file(path,old_text,new_text,replace_all), delete_file(path), move_file(from_path,to_path)")
+            append("Kullanılabilir araçlar: list_dir(path,depth), read_file(path,start_line,end_line), search_files(query,path,is_regex,glob), find_files(pattern,path), code_outline(path,max_files), web_fetch(url,max_chars), write_file(path,content), edit_file(path,old_text,new_text,replace_all), delete_file(path), move_file(from_path,to_path)")
             if (hasShell) append(", run_shell(command,timeout_sec)")
-            if (githubRepo.isNotBlank()) append(", github_status(), github_pull(force), github_push(commit_message)")
+            if (hasTermux) append(", termux_run(command,cwd,timeout_sec)")
+            if (githubRepo.isNotBlank()) append(", github_status(), github_pull(force), github_push(commit_message), github_ci_status(branch,limit), github_ci_logs(run_id,job_id), github_run_workflow(workflow,branch), github_issues(state), github_create_pr(title,body,base,head)")
             append(".\nBir araç çağırdığında sonucu bekle; sonucu aldıktan sonra devam et.\n")
         }
     }

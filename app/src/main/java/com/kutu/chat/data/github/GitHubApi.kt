@@ -97,6 +97,76 @@ data class TreeUpdateEntry(
     val sha: String?,
 )
 
+@Serializable
+data class GitHubWorkflowsResponse(val workflows: List<GitHubWorkflow> = emptyList())
+
+@Serializable
+data class GitHubWorkflow(
+    val id: Long,
+    val name: String,
+    val path: String = "",
+    val state: String = "",
+)
+
+@Serializable
+data class GitHubRunsResponse(
+    @SerialName("workflow_runs") val workflowRuns: List<GitHubWorkflowRun> = emptyList(),
+)
+
+@Serializable
+data class GitHubWorkflowRun(
+    val id: Long,
+    val name: String = "",
+    @SerialName("head_branch") val headBranch: String = "",
+    @SerialName("head_sha") val headSha: String = "",
+    val status: String = "",
+    val conclusion: String? = null,
+    @SerialName("html_url") val htmlUrl: String = "",
+    @SerialName("created_at") val createdAt: String = "",
+)
+
+@Serializable
+data class GitHubJobsResponse(val jobs: List<GitHubJob> = emptyList())
+
+@Serializable
+data class GitHubJob(
+    val id: Long,
+    val name: String = "",
+    val status: String = "",
+    val conclusion: String? = null,
+    val steps: List<GitHubJobStep> = emptyList(),
+)
+
+@Serializable
+data class GitHubJobStep(
+    val name: String = "",
+    val status: String = "",
+    val conclusion: String? = null,
+    val number: Int = 0,
+)
+
+@Serializable
+data class GitHubIssue(
+    val number: Int,
+    val title: String,
+    val state: String = "open",
+    val body: String? = null,
+    @SerialName("html_url") val htmlUrl: String = "",
+    val labels: List<GitHubLabel> = emptyList(),
+    @SerialName("pull_request") val pullRequest: JsonObject? = null,
+)
+
+@Serializable
+data class GitHubLabel(val name: String = "")
+
+@Serializable
+data class GitHubPullRequest(
+    val number: Int,
+    val title: String,
+    @SerialName("html_url") val htmlUrl: String = "",
+    val state: String = "open",
+)
+
 data class GitHubAuthInfo(
     val user: GitHubUser,
     val scopes: Set<String>,
@@ -313,6 +383,96 @@ class GitHubApi(
                 .patch(payload.toRequestBody(JSON_MEDIA))
                 .build(),
         )
+    }
+
+    // ---- GitHub Actions CI, Issues ve Pull Requests ----
+
+    suspend fun listWorkflows(token: String, owner: String, repo: String): List<GitHubWorkflow> {
+        val raw = executeString(req("/repos/$owner/$repo/actions/workflows?per_page=50", token).get().build())
+        return NvidiaApi.JSON.decodeFromString<GitHubWorkflowsResponse>(raw).workflows
+    }
+
+    suspend fun triggerWorkflow(token: String, owner: String, repo: String, workflowFileOrId: String, ref: String) {
+        if (token.isBlank()) throw GitHubException("İş akışı tetiklemek için GitHub token gerekir.")
+        val payload = buildJsonObject { put("ref", ref) }.toString()
+        executeString(
+            req("/repos/$owner/$repo/actions/workflows/${encodePath(workflowFileOrId)}/dispatches", token)
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build(),
+        )
+    }
+
+    suspend fun listWorkflowRuns(token: String, owner: String, repo: String, branch: String = "", limit: Int = 5): List<GitHubWorkflowRun> {
+        val q = buildString {
+            append("per_page=").append(limit.coerceIn(1, 20))
+            if (branch.isNotBlank()) append("&branch=").append(java.net.URLEncoder.encode(branch, "UTF-8"))
+        }
+        val raw = executeString(req("/repos/$owner/$repo/actions/runs?$q", token).get().build())
+        return NvidiaApi.JSON.decodeFromString<GitHubRunsResponse>(raw).workflowRuns
+    }
+
+    suspend fun listRunJobs(token: String, owner: String, repo: String, runId: Long): List<GitHubJob> {
+        val raw = executeString(req("/repos/$owner/$repo/actions/runs/$runId/jobs?per_page=30", token).get().build())
+        return NvidiaApi.JSON.decodeFromString<GitHubJobsResponse>(raw).jobs
+    }
+
+    /** Bir GitHub Actions işinin ham günlüklerini indirir ve derleme hatalarına odaklanan özetini döndürür. */
+    suspend fun getJobLogs(token: String, owner: String, repo: String, jobId: Long, maxChars: Int = 14_000): String {
+        val raw = executeString(req("/repos/$owner/$repo/actions/jobs/$jobId/logs", token).get().build())
+        return compactCiLog(raw, maxChars)
+    }
+
+    suspend fun listIssues(token: String, owner: String, repo: String, state: String = "open"): List<GitHubIssue> {
+        val safeState = if (state in setOf("open", "closed", "all")) state else "open"
+        val raw = executeString(req("/repos/$owner/$repo/issues?state=$safeState&per_page=30", token).get().build())
+        return NvidiaApi.JSON.decodeFromString<List<GitHubIssue>>(raw).filter { it.pullRequest == null }
+    }
+
+    suspend fun createPullRequest(
+        token: String,
+        owner: String,
+        repo: String,
+        title: String,
+        body: String,
+        head: String,
+        base: String,
+    ): GitHubPullRequest {
+        if (token.isBlank()) throw GitHubException("Pull Request oluşturmak için GitHub token gerekir.")
+        val payload = buildJsonObject {
+            put("title", title)
+            put("body", body)
+            put("head", head)
+            put("base", base)
+        }.toString()
+        val raw = executeString(req("/repos/$owner/$repo/pulls", token).post(payload.toRequestBody(JSON_MEDIA)).build())
+        return NvidiaApi.JSON.decodeFromString(raw)
+    }
+
+    private fun compactCiLog(raw: String, maxChars: Int): String {
+        if (raw.length <= maxChars) return raw.trim()
+        val lines = raw.lines()
+        val errorHits = lines.indices.filter { idx ->
+            val l = lines[idx]
+            l.contains("error:", ignoreCase = true) ||
+                l.contains("FAILURE:", ignoreCase = false) ||
+                l.contains("FAILED", ignoreCase = false) ||
+                l.contains("Exception:", ignoreCase = false) ||
+                l.startsWith("e: ") ||
+                l.contains("##[error]")
+        }
+        val sb = StringBuilder()
+        if (errorHits.isNotEmpty()) {
+            sb.append("=== Öne Çıkan Hata Satırları ===\n")
+            val picked = LinkedHashSet<Int>()
+            for (h in errorHits.take(25)) {
+                for (k in (h - 2).coerceAtLeast(0)..(h + 4).coerceAtMost(lines.lastIndex)) picked.add(k)
+            }
+            picked.sorted().forEach { sb.append(lines[it]).append('\n') }
+            sb.append("\n=== Günlüğün Son Bölümü ===\n")
+        }
+        val remaining = (maxChars - sb.length).coerceAtLeast(3000)
+        sb.append(raw.takeLast(remaining))
+        return sb.toString().take(maxChars).trim()
     }
 
     private fun toError(code: Int, body: String): GitHubException {

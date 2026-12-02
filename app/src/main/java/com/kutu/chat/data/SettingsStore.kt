@@ -78,6 +78,12 @@ data class AppSettings(
     val githubToken: String = "",
     /** Doğrulanmış GitHub kullanıcı adı (örn. AdemAkkush). */
     val githubUser: String = "",
+    /** Telefondaki Termux yerel derleme köprüsü etkin mi? */
+    val termuxEnabled: Boolean = false,
+    /** Termux köprüsü adresi (varsayılan: http://127.0.0.1:8765). */
+    val termuxUrl: String = com.kutu.chat.domain.agent.TermuxBridge.DEFAULT_URL,
+    /** Termux köprüsü güvenlik belirteci (Android Keystore'da şifreli saklanır). */
+    val termuxToken: String = "",
 ) {
     fun keyFor(provider: String): String = if (provider == Providers.NVIDIA) apiKey else providerKeys[provider].orEmpty()
 
@@ -113,6 +119,7 @@ class SettingsStore(private val context: Context) {
     private val secure: SharedPreferences? = createSecurePrefs(context)
     private var memoryOnlyKey = ""
     private var memoryOnlyGithubToken = ""
+    private var memoryOnlyTermuxToken = ""
     private val memoryOnlyKeys = HashMap<String, String>()
 
     private val _settings = MutableStateFlow(load())
@@ -154,6 +161,9 @@ class SettingsStore(private val context: Context) {
 
     private fun load(): AppSettings {
         val d = AppSettings()
+        val existingTermuxToken = readTermuxToken().ifBlank {
+            java.util.UUID.randomUUID().toString().replace("-", "").take(24).also { writeTermuxToken(it) }
+        }
         return AppSettings(
             apiKey = readKey(),
             baseUrl = prefs.getString("baseUrl", d.baseUrl) ?: d.baseUrl,
@@ -188,12 +198,16 @@ class SettingsStore(private val context: Context) {
             agentMaxSteps = prefs.getInt("agentMaxSteps", d.agentMaxSteps).coerceIn(5, 40),
             githubToken = readGithubToken(),
             githubUser = prefs.getString("githubUser", "") ?: "",
+            termuxEnabled = prefs.getBoolean("termuxEnabled", d.termuxEnabled),
+            termuxUrl = prefs.getString("termuxUrl", d.termuxUrl) ?: d.termuxUrl,
+            termuxToken = existingTermuxToken,
         )
     }
 
     private fun save(s: AppSettings) {
         writeKey(s.apiKey)
         writeGithubToken(s.githubToken)
+        writeTermuxToken(s.termuxToken)
         writeProviderKeys(s.providerKeys)
         prefs.edit()
             .putString("customBaseUrl", s.customBaseUrl)
@@ -203,6 +217,8 @@ class SettingsStore(private val context: Context) {
             .putBoolean("agentAutoApproveDefault", s.agentAutoApproveDefault)
             .putInt("agentMaxSteps", s.agentMaxSteps)
             .putString("githubUser", s.githubUser)
+            .putBoolean("termuxEnabled", s.termuxEnabled)
+            .putString("termuxUrl", s.termuxUrl)
             .putString("baseUrl", s.baseUrl)
             .putString("defaultModel", s.defaultModel)
             .putString("memoryModel", s.memoryModel)
@@ -234,6 +250,12 @@ class SettingsStore(private val context: Context) {
 
     private fun writeGithubToken(token: String) {
         if (secure != null) secure.edit().putString("githubToken", token).apply() else memoryOnlyGithubToken = token
+    }
+
+    private fun readTermuxToken(): String = secure?.getString("termuxToken", "").orEmpty().ifEmpty { memoryOnlyTermuxToken }
+
+    private fun writeTermuxToken(token: String) {
+        if (secure != null) secure.edit().putString("termuxToken", token).apply() else memoryOnlyTermuxToken = token
     }
 
     private fun readProviderKey(id: String): String =

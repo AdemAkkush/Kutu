@@ -7,8 +7,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Notes
@@ -18,7 +22,10 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import com.kutu.chat.domain.Providers
+import com.kutu.chat.domain.agent.TermuxBridge
 import com.kutu.chat.ui.components.ProviderDot
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -239,11 +246,11 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
                             context.startActivity(
                                 Intent(
                                     Intent.ACTION_VIEW,
-                                    Uri.parse("https://github.com/settings/tokens/new?scopes=repo&description=Kutu+Android"),
+                                    Uri.parse("https://github.com/settings/tokens/new?scopes=repo,workflow&description=Kutu+Android"),
                                 ),
                             )
                         }
-                    }) { Text("Token oluştur (özel repo)") }
+                    }) { Text("Token oluştur (repo + CI)") }
                     if (settings.githubToken.isNotBlank()) {
                         TextButton(onClick = { tokenInput = ""; vm.disconnectGitHub() }) { Text("Çıkış") }
                     }
@@ -260,6 +267,118 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, onOpenMemory: () -
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                     )
+                }
+            }
+            SettingsCard("Termux & Yerel Derleme (SDK)", Icons.Default.Terminal) {
+                val clipboard = LocalClipboardManager.current
+                var termuxUrlInput by remember(settings.termuxUrl) { mutableStateOf(settings.termuxUrl) }
+                var showTermuxToken by remember { mutableStateOf(false) }
+                var copiedStep by remember { mutableStateOf<String?>(null) }
+
+                Text(
+                    "Telefonda doğrudan Gradle/APK derlemek, Python/Node/Git veya Android SDK çalıştırmak için Termux köprüsünü etkinleştirin. " +
+                        "Aşağıdaki kurulum komutlarını tek dokunuşla kopyalayıp Termux'a yapıştırmanız yeterlidir.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ToggleRow("Termux yerel derleme köprüsünü etkinleştir", settings.termuxEnabled) { v ->
+                    vm.update { it.copy(termuxEnabled = v) }
+                }
+                OutlinedTextField(
+                    value = termuxUrlInput,
+                    onValueChange = {
+                        termuxUrlInput = it
+                        vm.update { s -> s.copy(termuxUrl = it.trim()) }
+                    },
+                    label = { Text("Köprü adresi") },
+                    placeholder = { Text(TermuxBridge.DEFAULT_URL) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = settings.termuxToken,
+                    onValueChange = { v -> vm.update { it.copy(termuxToken = v.trim()) } },
+                    label = { Text("Güvenlik anahtarı (X-Kutu-Token)") },
+                    singleLine = true,
+                    visualTransformation = if (showTermuxToken) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        Row {
+                            IconButton(onClick = { showTermuxToken = !showTermuxToken }) {
+                                Icon(if (showTermuxToken) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = "Göster/gizle")
+                            }
+                            IconButton(onClick = { vm.regenerateTermuxToken() }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Yeni anahtar oluştur")
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        enabled = !vm.termuxTesting && termuxUrlInput.isNotBlank(),
+                        onClick = { vm.testTermuxBridge(termuxUrlInput.trim(), settings.termuxToken) },
+                    ) { Text(if (vm.termuxTesting) "Sınanıyor…" else "Bağlantıyı sına") }
+                    TextButton(onClick = {
+                        val launch = context.packageManager.getLaunchIntentForPackage("com.termux")
+                        if (launch != null) {
+                            runCatching { context.startActivity(launch) }
+                        } else {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://f-droid.org/packages/com.termux/")),
+                                )
+                            }
+                        }
+                    }) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        androidx.compose.foundation.layout.Spacer(Modifier.size(4.dp))
+                        Text("Termux'u aç")
+                    }
+                }
+                vm.termuxStatus?.let { status ->
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (status.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
+                HorizontalDivider()
+                Text("Termux tek dokunuşla kurulum komutları", style = MaterialTheme.typography.labelLarge)
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(TermuxBridge.bridgeSetupCommand(settings.termuxToken)))
+                        copiedStep = "1. Köprü kurulum & başlatma komutu kopyalandı. Termux'a yapıştırıp Enter'a basın."
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+                    Text("1. Köprüyü kur & başlat", modifier = Modifier.weight(1f))
+                }
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(TermuxBridge.toolchainInstallCommand))
+                        copiedStep = "2. JDK 17 + Gradle + Python + Node + Git kurulum komutu kopyalandı."
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+                    Text("2. JDK 17 + Gradle + Python + Node kur", modifier = Modifier.weight(1f))
+                }
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(TermuxBridge.androidSdkInstallCommand))
+                        copiedStep = "3. ARM64 Android SDK (Platform 35 + aapt2) kurulum komutu kopyalandı."
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
+                    Text("3. Android SDK (Platform 35 + ARM64 aapt2) kur", modifier = Modifier.weight(1f))
+                }
+                copiedStep?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
             }
             SettingsCard("Hafıza", Icons.Default.Psychology) {

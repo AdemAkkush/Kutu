@@ -19,9 +19,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -36,6 +41,8 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
@@ -338,13 +345,21 @@ private fun toolIcon(name: String): ImageVector = when (name) {
     AgentTools.READ_FILE -> Icons.Default.Description
     AgentTools.SEARCH_FILES -> Icons.Default.Search
     AgentTools.FIND_FILES -> Icons.Default.FindInPage
+    AgentTools.CODE_OUTLINE -> Icons.Default.AccountTree
+    AgentTools.WEB_FETCH -> Icons.Default.Language
     AgentTools.WRITE_FILE -> Icons.AutoMirrored.Filled.NoteAdd
     AgentTools.EDIT_FILE -> Icons.Default.Edit
     AgentTools.DELETE_FILE -> Icons.Default.DeleteOutline
     AgentTools.MOVE_FILE -> Icons.AutoMirrored.Filled.DriveFileMove
     AgentTools.RUN_SHELL -> Icons.Default.Terminal
+    AgentTools.TERMUX_RUN -> Icons.Default.Build
     AgentTools.GITHUB_STATUS -> Icons.Default.CloudSync
     AgentTools.GITHUB_PULL -> Icons.Default.CloudDownload
     AgentTools.GITHUB_PUSH -> Icons.Default.CloudUpload
+    AgentTools.GITHUB_CI_STATUS -> Icons.Default.Build
+    AgentTools.GITHUB_CI_LOGS -> Icons.AutoMirrored.Filled.ReceiptLong
+    AgentTools.GITHUB_RUN_WORKFLOW -> Icons.Default.PlayArrow
+    AgentTools.GITHUB_ISSUES -> Icons.Default.BugReport
+    AgentTools.GITHUB_CREATE_PR -> Icons.AutoMirrored.Filled.MergeType
     else -> Icons.Default.Description
 }

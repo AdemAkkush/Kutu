@@ -30,6 +30,7 @@ import com.kutu.chat.domain.agent.AgentTools
 import com.kutu.chat.domain.agent.ApprovalDecision
 import com.kutu.chat.domain.agent.PendingApproval
 import com.kutu.chat.domain.agent.PromptToolProtocol
+import com.kutu.chat.domain.agent.TermuxBridge
 import com.kutu.chat.domain.agent.ToolStatus
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -85,6 +86,7 @@ class ChatEngine(
     private val workspaceOpener: ((String) -> WorkspaceBackend)? = null,
     private val checkpoints: CheckpointStore? = null,
     private val githubSync: GitHubSyncManager? = null,
+    private val termuxBridge: TermuxBridge? = null,
 ) {
     private val chats = db.chatDao()
     private val messages = db.messageDao()
@@ -556,6 +558,8 @@ class ChatEngine(
             val backend = workspaceOpener!!.invoke(chat.workspaceUri)
             val hasShell = backend.nativeDir != null
             val gitLink = githubSync?.getLink(chat.workspaceUri)
+            val liveSettings = settingsStore.settings.value
+            val hasTermux = termuxBridge != null && liveSettings.termuxEnabled && liveSettings.termuxUrl.isNotBlank()
             val topEntries = runCatching {
                 backend.listDir("", maxDepth = 2, maxEntries = 35).map { if (it.isDir) "${it.path}/" else it.path }
             }.getOrDefault(emptyList())
@@ -565,7 +569,10 @@ class ChatEngine(
                 chatId = chatId,
                 workspaceUri = chat.workspaceUri,
                 githubSync = githubSync,
-                githubToken = settingsStore.settings.value.githubToken,
+                githubToken = liveSettings.githubToken,
+                termuxBridge = if (hasTermux) termuxBridge else null,
+                termuxUrl = liveSettings.termuxUrl,
+                termuxToken = liveSettings.termuxToken,
             )
             var usePromptFallback = false
 
@@ -579,6 +586,7 @@ class ChatEngine(
                     promptFallbackMode = promptFallback,
                     githubRepo = gitLink?.fullName.orEmpty(),
                     githubBranch = gitLink?.branch.orEmpty(),
+                    hasTermux = hasTermux,
                 )
                 return ChatMessageDto("system", baseSys + agentAppendix)
             }
@@ -588,7 +596,11 @@ class ChatEngine(
                 addAll(baseContext.filter { it.role != "system" })
             }
 
-            val toolDefs = AgentTools.definitions(includeShell = hasShell, includeGitHub = gitLink != null)
+            val toolDefs = AgentTools.definitions(
+                includeShell = hasShell,
+                includeGitHub = gitLink != null,
+                includeTermux = hasTermux,
+            )
 
             for (step in 1..maxSteps) {
                 currentStep = step
