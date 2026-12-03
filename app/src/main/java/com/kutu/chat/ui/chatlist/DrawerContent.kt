@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Add
@@ -101,6 +102,7 @@ fun DrawerContent(
     onOpenMemory: () -> Unit,
     onOpenPersonas: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSkills: () -> Unit = {},
     onChatsDeleted: (List<Long>) -> Unit = { ids -> ids.forEach(onChatDeleted) },
     onFeedback: (String) -> Unit = {},
 ) {
@@ -359,6 +361,7 @@ fun DrawerContent(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                DrawerLink(Icons.Default.School, "Beceriler (Skills)", onOpenSkills)
                 DrawerLink(Icons.Default.Face, "Kişiler ve şablonlar", onOpenPersonas)
                 DrawerLink(Icons.Default.Psychology, "Hafıza", onOpenMemory)
                 DrawerLink(Icons.Default.Settings, "Ayarlar", onOpenSettings)

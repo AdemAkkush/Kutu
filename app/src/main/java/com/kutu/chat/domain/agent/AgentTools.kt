@@ -85,49 +85,83 @@ object AgentTools {
     const val GITHUB_CREATE_BRANCH = "github_create_branch"
     const val GITHUB_PR_DIFF = "github_pr_diff"
     const val GITHUB_DOWNLOAD_RELEASE = "github_download_release"
+    const val LIST_SKILLS = "list_skills"
+    const val LOAD_SKILL = "load_skill"
+    const val FIND_SKILLS = "find_skills"
+    const val INSTALL_SKILL = "install_skill"
+    const val SUBMIT_PLAN = "submit_plan"
+    const val RUN_SUBAGENT = "run_subagent"
+    const val VERIFY_PROJECT = "verify_project"
 
     val MUTATING_TOOLS = setOf(
         WRITE_FILE, EDIT_FILE, MULTI_EDIT, DELETE_FILE, MOVE_FILE,
         RUN_SHELL, TERMUX_RUN, TERMUX_BG_START, TERMUX_BG_STOP,
         GITHUB_PULL, GITHUB_PUSH, GITHUB_RUN_WORKFLOW, GITHUB_CREATE_PR, GITHUB_CREATE_BRANCH,
+        INSTALL_SKILL, VERIFY_PROJECT,
     )
 
-    fun isMutating(name: String): Boolean = name in MUTATING_TOOLS
+    val READ_ONLY_SUBAGENT_TOOLS = setOf(
+        LIST_DIR, READ_FILE, SEARCH_FILES, FIND_FILES, CODE_OUTLINE,
+        WORKSPACE_DIFF, WEB_SEARCH, WEB_FETCH, LIST_SKILLS, LOAD_SKILL,
+        GITHUB_STATUS, GITHUB_CI_STATUS, GITHUB_CI_LOGS, GITHUB_ISSUES, GITHUB_PR_DIFF,
+    )
 
-    fun displayTitle(name: String): String = when (name) {
-        LIST_DIR -> "Klasörü listele"
-        READ_FILE -> "Dosya oku"
-        SEARCH_FILES -> "Dosyalarda ara"
-        FIND_FILES -> "Dosya bul"
-        CODE_OUTLINE -> "Kod haritası"
-        WEB_FETCH -> "Web dokümanı oku"
-        WEB_SEARCH -> "Web'de ara"
-        ASK_USER -> "Kullanıcıya sor"
-        TODO_WRITE -> "Görev planı"
-        PROJECT_MEMORY -> "Proje kuralları (KUTU.md)"
-        WORKSPACE_DIFF -> "Proje değişiklik özeti"
-        PREVIEW_WEB -> "Web önizleme"
-        WRITE_FILE -> "Dosya yaz"
-        EDIT_FILE -> "Dosya düzenle"
-        MULTI_EDIT -> "Çoklu dosya düzenle"
-        DELETE_FILE -> "Dosya sil"
-        MOVE_FILE -> "Dosya taşı"
-        RUN_SHELL -> "Komut çalıştır"
-        TERMUX_RUN -> "Termux komutu"
-        TERMUX_BG_START -> "Arka plan sunucu başlat"
-        TERMUX_BG_LOGS -> "Sunucu günlüğü"
-        TERMUX_BG_STOP -> "Sunucu durdur"
-        GITHUB_STATUS -> "GitHub durumu"
-        GITHUB_PULL -> "GitHub'dan çek (Pull)"
-        GITHUB_PUSH -> "GitHub'a gönder (Push)"
-        GITHUB_CI_STATUS -> "GitHub Actions CI durumu"
-        GITHUB_CI_LOGS -> "GitHub Actions hata günlüğü"
-        GITHUB_RUN_WORKFLOW -> "GitHub Actions derleme başlat"
-        GITHUB_ISSUES -> "GitHub Issue listesi"
-        GITHUB_CREATE_PR -> "Pull Request oluştur"
-        GITHUB_CREATE_BRANCH -> "Yeni dal (branch) aç"
-        GITHUB_PR_DIFF -> "PR incele / farklar"
-        GITHUB_DOWNLOAD_RELEASE -> "GitHub Release / APK"
+    private val MCP_MUTATING_HINT = Regex("(create|delete|remove|update|write|edit|post|put|patch|send|exec|run|deploy|merge|push)", RegexOption.IGNORE_CASE)
+
+    fun isMutating(name: String): Boolean = when {
+        name in MUTATING_TOOLS -> true
+        name.startsWith("mcp__") -> MCP_MUTATING_HINT.containsMatchIn(name.substringAfterLast("__"))
+        else -> false
+    }
+
+    fun isCodeModifyingTool(name: String): Boolean =
+        name in setOf(WRITE_FILE, EDIT_FILE, MULTI_EDIT, DELETE_FILE, MOVE_FILE)
+
+    fun displayTitle(name: String): String = when {
+        name == LIST_DIR -> "Klasörü listele"
+        name == READ_FILE -> "Dosya oku"
+        name == SEARCH_FILES -> "Dosyalarda ara"
+        name == FIND_FILES -> "Dosya bul"
+        name == CODE_OUTLINE -> "Kod haritası"
+        name == WEB_FETCH -> "Web dokümanı oku"
+        name == WEB_SEARCH -> "Web'de ara"
+        name == ASK_USER -> "Kullanıcıya sor"
+        name == TODO_WRITE -> "Görev planı"
+        name == PROJECT_MEMORY -> "Proje kuralları (KUTU.md)"
+        name == WORKSPACE_DIFF -> "Proje değişiklik özeti"
+        name == PREVIEW_WEB -> "Web önizleme"
+        name == LIST_SKILLS -> "Becerileri listele (Skills)"
+        name == LOAD_SKILL -> "Beceri yükle (SKILL.md)"
+        name == FIND_SKILLS -> "Beceri ara (Skill keşfet)"
+        name == INSTALL_SKILL -> "Projeye beceri ekle"
+        name == SUBMIT_PLAN -> "Uygulama planı"
+        name == RUN_SUBAGENT -> "Alt ajan çalıştır"
+        name == VERIFY_PROJECT -> "Projeyi doğrula (Test/Derleme)"
+        name == WRITE_FILE -> "Dosya yaz"
+        name == EDIT_FILE -> "Dosya düzenle"
+        name == MULTI_EDIT -> "Çoklu dosya düzenle"
+        name == DELETE_FILE -> "Dosya sil"
+        name == MOVE_FILE -> "Dosya taşı"
+        name == RUN_SHELL -> "Komut çalıştır"
+        name == TERMUX_RUN -> "Termux komutu"
+        name == TERMUX_BG_START -> "Arka plan sunucu başlat"
+        name == TERMUX_BG_LOGS -> "Sunucu günlüğü"
+        name == TERMUX_BG_STOP -> "Sunucu durdur"
+        name == GITHUB_STATUS -> "GitHub durumu"
+        name == GITHUB_PULL -> "GitHub'dan çek (Pull)"
+        name == GITHUB_PUSH -> "GitHub'a gönder (Push)"
+        name == GITHUB_CI_STATUS -> "GitHub Actions CI durumu"
+        name == GITHUB_CI_LOGS -> "GitHub Actions hata günlüğü"
+        name == GITHUB_RUN_WORKFLOW -> "GitHub Actions derleme başlat"
+        name == GITHUB_ISSUES -> "GitHub Issue listesi"
+        name == GITHUB_CREATE_PR -> "Pull Request oluştur"
+        name == GITHUB_CREATE_BRANCH -> "Yeni dal (branch) aç"
+        name == GITHUB_PR_DIFF -> "PR incele / farklar"
+        name == GITHUB_DOWNLOAD_RELEASE -> "GitHub Release / APK"
+        name.startsWith("mcp__") -> {
+            val parts = name.removePrefix("mcp__").split("__", limit = 2)
+            if (parts.size == 2) "MCP (${parts[0]}): ${parts[1]}" else "MCP: $name"
+        }
         else -> name
     }
 
@@ -160,7 +194,12 @@ object AgentTools {
         includeShell: Boolean = true,
         includeGitHub: Boolean = false,
         includeTermux: Boolean = false,
-    ): List<ToolDefinition> = buildList {
+        includePlanTool: Boolean = true,
+        includeSubagent: Boolean = true,
+        mcpTools: List<McpRemoteTool> = emptyList(),
+        readOnlyOnly: Boolean = false,
+    ): List<ToolDefinition> {
+        val all = buildList {
         add(ToolDefinition(function = ToolFunctionDef(
             name = LIST_DIR,
             description = "List files and directories inside the workspace.",
@@ -446,6 +485,80 @@ object AgentTools {
                 )),
             )))
         }
+        // ---- Skills, Plan Mode, Subagent, Verify & MCP ----
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = LIST_SKILLS,
+            description = "List installed project & global SKILL.md skills plus detected project tech stack.",
+            parameters = schema(emptyList(), emptyMap()),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = LOAD_SKILL,
+            description = "Load full SKILL.md engineering instructions for a skill by name.",
+            parameters = schema(listOf("name"), mapOf(
+                "name" to prop("string", "Skill name/slug (from available skills or curated catalog)."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = FIND_SKILLS,
+            description = "Search curated built-in and online GitHub SKILL.md catalogs for skills matching the project or a topic.",
+            parameters = schema(emptyList(), mapOf(
+                "query" to prop("string", "Optional topic/framework query (leave empty to match detected project stack)."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = INSTALL_SKILL,
+            description = "Install or create a reusable SKILL.md into the project (.kutu/skills/<name>/SKILL.md) or global skills folder.",
+            parameters = schema(listOf("name"), mapOf(
+                "name" to prop("string", "Skill slug name (e.g. 'android-compose-kotlin')."),
+                "source_url" to prop("string", "Optional GitHub raw URL, GitHub path ('owner/repo/path/SKILL.md'), or curated slug to download."),
+                "description" to prop("string", "Short 1-line description (required when creating custom instructions)."),
+                "instructions" to prop("string", "Full Markdown skill instructions (omit if installing via curated slug or source_url)."),
+                "scope" to prop("string", "'project' (default, writes .kutu/skills/) or 'global'."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = VERIFY_PROJECT,
+            description = "Run the project's build/typecheck/unit-test verification command (auto-detected or custom) to check for errors.",
+            parameters = schema(emptyList(), mapOf(
+                "command" to prop("string", "Optional custom verification command (omit to auto-detect Gradle/npm/pytest/Cargo/Go)."),
+            )),
+        )))
+        if (includePlanTool) {
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = SUBMIT_PLAN,
+                description = "Submit a structured step-by-step implementation plan for user approval (mandatory in Plan Mode before editing files).",
+                parameters = schema(listOf("title", "steps"), mapOf(
+                    "title" to prop("string", "Short plan title."),
+                    "summary" to prop("string", "Concise summary of the approach and trade-offs."),
+                    "steps" to arrayProp("string", "Ordered concrete implementation steps."),
+                    "files" to arrayProp("string", "List of relative file paths to create or modify."),
+                )),
+            )))
+        }
+        if (includeSubagent) {
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = RUN_SUBAGENT,
+                description = "Launch an isolated read-only subagent to research the codebase, analyze logs, or perform a code review without polluting main context.",
+                parameters = schema(listOf("role", "task"), mapOf(
+                    "role" to prop("string", "'research' (codebase/log exploration), 'reviewer' (code & security review), or 'planner' (architecture analysis)."),
+                    "task" to prop("string", "Clear, self-contained instructions for what the subagent should investigate and return."),
+                    "use_background_model" to prop("boolean", "Use the faster background model if configured (default: false)."),
+                )),
+            )))
+        }
+        mcpTools.forEach { t ->
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = t.qualifiedName,
+                description = t.description,
+                parameters = t.inputSchema,
+            )))
+        }
+        }
+        return if (readOnlyOnly) {
+            all.filter { it.function.name in READ_ONLY_SUBAGENT_TOOLS || (it.function.name.startsWith("mcp__") && !isMutating(it.function.name)) }
+        } else {
+            all
+        }
     }
 }
 
@@ -459,6 +572,14 @@ class AgentToolExecutor(
     private val termuxBridge: TermuxBridge? = null,
     private val termuxUrl: String = "",
     private val termuxToken: String = "",
+    private val skillManager: SkillManager? = null,
+    private val disabledSkills: Set<String> = emptySet(),
+    private val mcpClient: McpClient? = null,
+    private val mcpTools: List<McpRemoteTool> = emptyList(),
+    private val projectRules: String = "",
+    private val customVerifyCommand: String = "",
+    private val termuxEnabled: Boolean = false,
+    private val subagentRunner: (suspend (role: String, task: String, useBgModel: Boolean) -> String)? = null,
 ) {
     private fun JsonObject.str(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
     private fun JsonObject.int(key: String, default: Int): Int = (this[key] as? JsonPrimitive)?.intOrNull ?: default
@@ -960,10 +1081,99 @@ class AgentToolExecutor(
                         preError = preErr,
                     )
                 }
-                else -> PreparedToolCall(
-                    toolCallId, name, args, rawArgs, name, name, mutating = false,
-                    preError = "Bilinmeyen araç: $name",
+                AgentTools.LIST_SKILLS -> PreparedToolCall(
+                    toolCallId, name, args, rawArgs,
+                    summary = "Proje & global beceriler",
+                    detail = "Kurulu SKILL.md dosyaları ve proje teknolojileri taranacak",
+                    mutating = false,
                 )
+                AgentTools.LOAD_SKILL -> {
+                    val skillName = args.str("name").trim()
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = skillName.ifBlank { "skill" },
+                        detail = "SKILL.md talimatları yüklenecek: $skillName",
+                        mutating = false,
+                        preError = if (skillName.isBlank()) "name boş olamaz." else null,
+                    )
+                }
+                AgentTools.FIND_SKILLS -> {
+                    val q = args.str("query").trim()
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = q.ifBlank { "Projeye uygun beceriler" },
+                        detail = "Yerleşik ve çevrimiçi GitHub SKILL.md katalogları aranacak",
+                        mutating = false,
+                    )
+                }
+                AgentTools.INSTALL_SKILL -> {
+                    val skillName = SkillManager.slugify(args.str("name"))
+                    val scope = args.str("scope").lowercase().ifBlank { "project" }
+                    val sourceUrl = args.str("source_url").trim()
+                    val instructions = args.str("instructions").trim()
+                    val desc = args.str("description").trim()
+                    val isCurated = SkillManager.CURATED_SKILLS.any { it.name.equals(skillName, ignoreCase = true) || it.name.equals(sourceUrl, ignoreCase = true) }
+                    val preErr = when {
+                        skillManager == null -> "Skill yöneticisi kullanılamıyor."
+                        skillName.isBlank() -> "Geçerli bir skill adı (name) gerekli."
+                        sourceUrl.isBlank() && instructions.isBlank() && !isCurated ->
+                            "source_url, instructions veya yerleşik katalog adı (find_skills ile bulunabilir) gerekli."
+                        else -> null
+                    }
+                    val targetDesc = if (scope == "global") "Global skill klasörü ($skillName)" else ".kutu/skills/$skillName/SKILL.md"
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "$skillName → $scope",
+                        detail = "SKILL.md kurulacak: $targetDesc" + if (sourceUrl.isNotBlank()) "\nKaynak: $sourceUrl" else if (desc.isNotBlank()) "\nAçıklama: $desc" else "",
+                        mutating = true,
+                        preError = preErr,
+                    )
+                }
+                AgentTools.VERIFY_PROJECT -> {
+                    val cmd = args.str("command").trim()
+                    val spec = ProjectVerifier.detect(backend, customCommand = cmd.ifBlank { customVerifyCommand }, projectRules = projectRules)
+                    val preErr = if (spec == null) "Bu proje için otomatik doğrulama komutu algılanamadı; command parametresi verin." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = spec?.command ?: cmd.ifBlank { "Doğrula" },
+                        detail = "Proje doğrulama komutu çalıştırılacak: ${spec?.command ?: cmd}",
+                        mutating = true,
+                        preError = preErr,
+                    )
+                }
+                AgentTools.RUN_SUBAGENT -> {
+                    val role = args.str("role").lowercase().ifBlank { "research" }
+                    val task = args.str("task").trim()
+                    val preErr = when {
+                        subagentRunner == null -> "Alt ajan çalıştırıcısı bu bağlamda kullanılamıyor."
+                        task.isBlank() -> "task boş olamaz."
+                        else -> null
+                    }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "[$role] ${task.take(64)}",
+                        detail = "İzole alt ajan ($role) çalıştırılacak",
+                        mutating = false,
+                        preError = preErr,
+                    )
+                }
+                else -> {
+                    val mcpTool = mcpTools.firstOrNull { it.qualifiedName == name }
+                    if (mcpTool != null) {
+                        PreparedToolCall(
+                            toolCallId, name, args, rawArgs,
+                            summary = "${mcpTool.serverName}: ${mcpTool.toolName}",
+                            detail = "MCP aracı çalıştırılacak: ${mcpTool.serverName} / ${mcpTool.toolName}\n$rawArgs",
+                            mutating = AgentTools.isMutating(name),
+                            preError = if (mcpClient == null) "MCP istemcisi kullanılamıyor." else null,
+                        )
+                    } else {
+                        PreparedToolCall(
+                            toolCallId, name, args, rawArgs, name, name, mutating = false,
+                            preError = "Bilinmeyen araç: $name",
+                        )
+                    }
+                }
             }
         } catch (e: Exception) {
             PreparedToolCall(
@@ -1012,7 +1222,17 @@ class AgentToolExecutor(
                 AgentTools.GITHUB_CREATE_PR -> execGitHubCreatePr(p.args)
                 AgentTools.GITHUB_PR_DIFF -> execGitHubPrDiff(p.args)
                 AgentTools.GITHUB_DOWNLOAD_RELEASE -> execGitHubDownloadRelease(p.args)
-                else -> ToolExecutionResult(false, "Bilinmeyen araç: ${p.name}", "Bilinmeyen araç: ${p.name}")
+                AgentTools.LIST_SKILLS -> execListSkills()
+                AgentTools.LOAD_SKILL -> execLoadSkill(p.args)
+                AgentTools.FIND_SKILLS -> execFindSkills(p.args)
+                AgentTools.INSTALL_SKILL -> execInstallSkill(p.args)
+                AgentTools.VERIFY_PROJECT -> execVerifyProject(p.args)
+                AgentTools.RUN_SUBAGENT -> execRunSubagent(p.args)
+                else -> {
+                    val mcpTool = mcpTools.firstOrNull { it.qualifiedName == p.name }
+                    if (mcpTool != null) execMcpTool(mcpTool, p.args)
+                    else ToolExecutionResult(false, "Bilinmeyen araç: ${p.name}", "Bilinmeyen araç: ${p.name}")
+                }
             }
         } catch (e: Exception) {
             val msg = e.message ?: e.javaClass.simpleName
@@ -1537,6 +1757,142 @@ class AgentToolExecutor(
         return ToolExecutionResult(true, out, out.take(4000))
     }
 
+    private suspend fun execListSkills(): ToolExecutionResult {
+        val mgr = skillManager ?: return ToolExecutionResult(false, "Hata: SkillManager yok.", "SkillManager yok.")
+        val skills = mgr.discoverSkills(backend, disabledSkills)
+        val stack = mgr.detectProjectStack(backend)
+        val out = buildString {
+            if (stack.isNotEmpty()) appendLine("Algılanan proje teknolojileri: ${stack.joinToString(", ")}")
+            if (skills.isEmpty()) {
+                appendLine("Kurulu skill bulunamadı. `find_skills` ile projeye uygun becerileri arayabilir veya `install_skill` ile ekleyebilirsin.")
+            } else {
+                appendLine("Kurulu beceriler (${skills.size}):")
+                skills.forEach { s ->
+                    val status = if (s.enabled) "aktif" else "kapalı"
+                    val scopeLabel = if (s.scope == SkillScope.PROJECT) "proje" else "global"
+                    appendLine("- ${s.name} [$scopeLabel, $status]: ${s.description}")
+                }
+            }
+        }.trimEnd()
+        return ToolExecutionResult(true, out, out.take(4000))
+    }
+
+    private suspend fun execLoadSkill(args: JsonObject): ToolExecutionResult {
+        val mgr = skillManager ?: return ToolExecutionResult(false, "Hata: SkillManager yok.", "SkillManager yok.")
+        val name = args.str("name").trim()
+        val skill = mgr.loadSkill(name, backend, disabledSkills)
+            ?: return ToolExecutionResult(
+                false,
+                "Hata: '$name' becerisi bulunamadı. Önce `list_skills` veya `find_skills` çağırın.",
+                "Skill bulunamadı: $name",
+            )
+        val modelOut = buildString {
+            appendLine("# SKILL: ${skill.name} (${skill.scope.name.lowercase()})")
+            appendLine("Description: ${skill.description}")
+            appendLine()
+            append(skill.instructions)
+        }.take(MAX_TOOL_MODEL_CHARS)
+        val display = "${skill.name}: ${skill.description}\n(${skill.instructions.length} karakter talimat yüklendi)"
+        return ToolExecutionResult(true, modelOut, display)
+    }
+
+    private suspend fun execFindSkills(args: JsonObject): ToolExecutionResult {
+        val mgr = skillManager ?: return ToolExecutionResult(false, "Hata: SkillManager yok.", "SkillManager yok.")
+        val query = args.str("query").trim()
+        val stack = mgr.detectProjectStack(backend)
+        val hits = mgr.searchSkills(query, githubToken = githubToken, stackHints = stack, limit = 10)
+        if (hits.isEmpty()) {
+            val msg = "Uygun skill bulunamadı (sorgu: '$query'). `install_skill` ile bu projeye özel yeni bir SKILL.md oluşturabilirsin."
+            return ToolExecutionResult(true, msg, msg)
+        }
+        val out = buildString {
+            if (stack.isNotEmpty()) appendLine("Proje yığını: ${stack.joinToString(", ")}")
+            appendLine("Bulunan beceriler (${hits.size}):")
+            hits.forEachIndexed { idx, h ->
+                val src = if (h.source == "curated") "yerleşik katalog · slug: ${h.curatedSlug}" else "${h.repo}/${h.path}" + if (h.stars > 0) " (★${h.stars})" else ""
+                appendLine("${idx + 1}. **${h.name}** — ${h.description.take(140)}")
+                appendLine("   Kaynak: $src" + if (h.rawUrl.isNotBlank()) " · URL: ${h.rawUrl}" else "")
+            }
+            appendLine("\nProjeye eklemek için: `install_skill(name=\"...\", source_url=\"...\")` (yerleşik katalog için yalnızca `name` yeterlidir).")
+        }.trimEnd()
+        return ToolExecutionResult(true, out, out.take(4000))
+    }
+
+    private suspend fun execInstallSkill(args: JsonObject): ToolExecutionResult {
+        val mgr = skillManager ?: return ToolExecutionResult(false, "Hata: SkillManager yok.", "SkillManager yok.")
+        val rawName = args.str("name").trim()
+        val slug = SkillManager.slugify(rawName)
+        val scope = args.str("scope").lowercase().ifBlank { "project" }
+        val sourceUrl = args.str("source_url").trim()
+        val customDesc = args.str("description").trim()
+        val customBody = args.str("instructions").trim()
+
+        val (finalDesc, finalBody) = when {
+            customBody.isNotBlank() -> customDesc to customBody
+            sourceUrl.startsWith("http://") || sourceUrl.startsWith("https://") || sourceUrl.contains('/') -> {
+                val downloaded = mgr.fetchSkillFromUrl(sourceUrl, githubToken)
+                val parsed = SkillManager.parseSkillMarkdown(downloaded, fallbackName = slug)
+                (customDesc.ifBlank { parsed.description }) to downloaded
+            }
+            else -> {
+                val lookupKey = sourceUrl.ifBlank { slug }
+                val curated = SkillManager.CURATED_SKILLS.firstOrNull {
+                    it.name.equals(lookupKey, ignoreCase = true) || SkillManager.slugify(it.name) == SkillManager.slugify(lookupKey)
+                } ?: error("Yerleşik katalogda '$lookupKey' bulunamadı ve geçerli source_url/instructions verilmedi.")
+                curated.description to curated.instructions
+            }
+        }
+
+        val installed = if (scope == "global") {
+            mgr.saveGlobalSkill(slug, finalDesc, finalBody)
+        } else {
+            val relPath = ".kutu/skills/$slug/SKILL.md"
+            val cp = checkpoints?.capture(chatId, AgentTools.INSTALL_SKILL, "Skill eklendi: $relPath", listOf(relPath), backend)
+            val entry = mgr.installToWorkspace(backend, slug, finalDesc, finalBody)
+            val msg = "Skill projeye eklendi: ${entry.path}\nAd: ${entry.name}\nAçıklama: ${entry.description}"
+            return ToolExecutionResult(true, msg, msg, checkpointId = cp?.id.orEmpty())
+        }
+        val msg = "Global skill kaydedildi: ${installed.name}\nAçıklama: ${installed.description}"
+        return ToolExecutionResult(true, msg, msg)
+    }
+
+    private suspend fun execVerifyProject(args: JsonObject): ToolExecutionResult {
+        val customCmd = args.str("command").trim()
+        val spec = ProjectVerifier.detect(backend, customCommand = customCmd.ifBlank { customVerifyCommand }, projectRules = projectRules)
+            ?: return ToolExecutionResult(false, "Hata: Doğrulama komutu algılanamadı.", "Doğrulama komutu algılanamadı.")
+        val res = ProjectVerifier.run(
+            backend = backend,
+            spec = spec,
+            termux = termuxBridge,
+            termuxEnabled = termuxEnabled,
+            termuxUrl = termuxUrl,
+            termuxToken = termuxToken,
+        )
+        if (res.skippedReason.isNotBlank()) {
+            return ToolExecutionResult(false, "Doğrulama atlandı: ${res.skippedReason}", res.skippedReason)
+        }
+        val header = if (res.passed) "✓ Doğrulama başarılı (`${res.command}`)" else "✗ Doğrulama başarısız (`${res.command}`, çıkış=${res.exitCode})"
+        val full = "$header\n\n${res.output}".take(MAX_TOOL_MODEL_CHARS)
+        return ToolExecutionResult(ok = res.passed, modelOutput = full, displayOutput = full.take(4000))
+    }
+
+    private suspend fun execRunSubagent(args: JsonObject): ToolExecutionResult {
+        val runner = subagentRunner ?: return ToolExecutionResult(false, "Hata: Alt ajan desteklenmiyor.", "Alt ajan yok.")
+        val role = args.str("role").lowercase().ifBlank { "research" }
+        val task = args.str("task").trim()
+        val useBg = args.bool("use_background_model", false)
+        val report = runner(role, task, useBg)
+        val trimmed = report.trim().ifBlank { "(Alt ajan boş rapor döndü)" }
+        return ToolExecutionResult(true, trimmed.take(MAX_TOOL_MODEL_CHARS), trimmed.take(4000))
+    }
+
+    private suspend fun execMcpTool(tool: McpRemoteTool, args: JsonObject): ToolExecutionResult {
+        val client = mcpClient ?: return ToolExecutionResult(false, "Hata: MCP istemcisi yok.", "MCP istemcisi yok.")
+        val result = client.callTool(tool, args)
+        val ok = !result.startsWith("MCP Hata")
+        return ToolExecutionResult(ok = ok, modelOutput = result.take(MAX_TOOL_MODEL_CHARS), displayOutput = result.take(4000))
+    }
+
     companion object {
         private const val MAX_TOOL_MODEL_CHARS = 24_000
 
@@ -1585,6 +1941,10 @@ object AgentSystemPrompt {
         githubBranch: String = "",
         hasTermux: Boolean = false,
         projectRules: String = "",
+        repoMap: String = "",
+        skillsIndex: String = "",
+        planMode: Boolean = false,
+        mcpServerNames: List<String> = emptyList(),
     ): String = buildString {
         append("\n\n## Coding Agent Environment (Android)\n")
         append("You are an autonomous coding agent directly connected to the user's **$workspaceName** project.\n")
@@ -1592,28 +1952,46 @@ object AgentSystemPrompt {
         append("- Workspace root: `$rootPath`\n")
         append("- Shell (`run_shell`): ").append(if (hasShell) "Enabled (/system/bin/sh in project root)" else "Disabled (SAF folder — file tools only)").append('\n')
         if (hasTermux) {
-            append("- Local Termux Linux (`termux_run`, `termux_bg_start`, `termux_bg_logs`, `termux_bg_stop`): Enabled (auto-wakes on demand). You can compile/test (`gradle`, `java`, `python`, `node`, `npm`, `aapt2`), install missing packages (`pkg install -y`, `pip install`, `npm install`, `sdkmanager`), or launch dev servers.\n")
+            append("- Local Termux Linux (`termux_run`, `termux_bg_start`, `termux_bg_logs`, `termux_bg_stop`, `verify_project`): Enabled (auto-wakes on demand). You can compile/test (`gradle`, `java`, `python`, `node`, `npm`, `aapt2`), install missing packages (`pkg install -y`, `pip install`, `npm install`, `sdkmanager`), or launch dev servers.\n")
         }
         if (githubRepo.isNotBlank()) {
             append("- Linked GitHub repo: `$githubRepo` (branch: `$githubBranch`). Tools available: `github_status`, `github_pull`, `github_push`, `github_create_branch`, `github_ci_status`, `github_ci_logs`, `github_run_workflow`, `github_issues`, `github_create_pr`, `github_pr_diff`, `github_download_release`.\n")
         }
-        if (topEntries.isNotEmpty()) {
+        if (mcpServerNames.isNotEmpty()) {
+            append("- Connected external MCP servers (`mcp__*` tools): ${mcpServerNames.joinToString(", ")}.\n")
+        }
+        if (planMode) {
+            append("\n### PLAN MODE ACTIVE (Read-Only Until Approved)\n")
+            append("You are currently in **Plan Mode**:\n")
+            append("- Explore the codebase using ONLY read-only tools (`read_file`, `code_outline`, `search_files`, `find_files`, `list_skills`, `load_skill`, `run_subagent`).\n")
+            append("- Do NOT edit, write, delete files, or run mutating commands yet.\n")
+            append("- Once your design is ready, call `submit_plan(title, summary, steps, files)` to present an interactive plan card for user approval. After approval, you may execute the plan immediately.\n")
+        }
+        if (repoMap.isNotBlank()) {
+            append("\n### Repository Map (Auto-Indexed Files & Key Symbols)\n")
+            append(repoMap.trim()).append('\n')
+        } else if (topEntries.isNotEmpty()) {
             append("- Project root overview:\n")
             topEntries.take(30).forEach { append("  - ").append(it).append('\n') }
+        }
+        if (skillsIndex.isNotBlank()) {
+            append("\n### Agent Skills (SKILL.md)\n")
+            append(skillsIndex.trim()).append('\n')
         }
         if (projectRules.isNotBlank()) {
             append("\n### Persistent Project Rules (KUTU.md)\n")
             append(projectRules.trim().take(5000)).append('\n')
         }
         append("\n### Tool Selection Playbook\n")
-        append("1. **Explore first, never guess**: Use `code_outline`, `find_files`, or `search_files` to locate symbols/files, then `read_file` on the exact line range.\n")
-        append("2. **Plan multi-step tasks**: Call `todo_write` at the start of non-trivial tasks and keep statuses (`pending`/`in_progress`/`completed`) updated.\n")
-        append("3. **Edit surgically**: Use `edit_file` for a single replacement, `multi_edit` for multiple edits in one file, and `write_file` only for new or small files.\n")
-        append("4. **Verify your work**: Use `workspace_diff` to review changes, and run real build/test checks via `termux_run` or `github_ci_logs`.\n")
-        append("5. **Web & live preview**: Use `web_search` + `web_fetch` for up-to-date docs/errors; use `preview_web` to display HTML/CSS/JS or a running `http://127.0.0.1:<port>` server.\n")
-        append("6. **Ask cleanly**: When design choices or requirements are ambiguous, call `ask_user` instead of writing a plain-text poll.\n")
-        append("7. **Remember project knowledge**: Save important build commands or architectural rules via `project_memory` (`KUTU.md`).\n")
-        append("8. If the user rejects an action, accept it politely and propose an alternative.\n")
+        append("1. **Use Repo Map & Explore surgically**: Consult the Repository Map above first; use `code_outline`, `find_files`, or `search_files` and `read_file` on exact line ranges.\n")
+        append("2. **Leverage Skills (`SKILL.md`)**: If a task matches an installed skill, call `load_skill(name)` first. If the user asks for skills or the project lacks reusable best-practice skills, call `find_skills` and `install_skill` to add `.kutu/skills/<name>/SKILL.md`.\n")
+        append("3. **Plan complex work**: Call `todo_write` for multi-step tracking; in Plan Mode (or high-risk refactors) call `submit_plan` before writing code.\n")
+        append("4. **Delegate heavy exploration/reviews**: Use `run_subagent(role=\"research\"|\"reviewer\", task=...)` to inspect large codebases, dissect logs, or review your diff without bloating main context.\n")
+        append("5. **Edit surgically**: Use `edit_file` for a single replacement, `multi_edit` for multiple edits in one file, and `write_file` only for new or small files.\n")
+        append("6. **Verify your work**: Use `workspace_diff` to inspect edits and `verify_project` / `termux_run` / `github_ci_logs` to confirm builds and tests pass.\n")
+        append("7. **Web, MCP & live preview**: Use `web_search` + `web_fetch` (or connected `mcp__*` tools) for up-to-date docs; use `preview_web` to display HTML/CSS/JS or `http://127.0.0.1:<port>`.\n")
+        append("8. **Ask cleanly & remember**: Call `ask_user` for ambiguous choices; save durable build/architecture conventions via `project_memory` (`KUTU.md`).\n")
+        append("9. If the user rejects an action, accept it politely and propose an alternative.\n")
         if (promptFallbackMode) {
             append("\n### Fallback Tool Call Syntax\n")
             append("Emit tool calls using:\n")

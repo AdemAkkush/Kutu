@@ -87,6 +87,25 @@ data class WebPreviewData(
     val html: String = "",
 )
 
+/** Plan modunda modelin `submit_plan` ile sunduğu yapılandırılmış uygulama planı. */
+@Serializable
+data class PlanData(
+    val title: String = "Uygulama Planı",
+    val summary: String = "",
+    val steps: List<String> = emptyList(),
+    val files: List<String> = emptyList(),
+)
+
+data class PendingPlan(
+    val toolCallId: String,
+    val plan: PlanData,
+)
+
+data class PlanDecision(
+    val approved: Boolean,
+    val feedback: String = "",
+)
+
 /**
  * Yerel/eski ya da OpenAI `tools` parametresini desteklemeyen modeller için yedek metin protokolü:
  * Model `<tool_call>{"name":"read_file","arguments":{"path":"Main.kt"}}</tool_call>` blokları üretir.

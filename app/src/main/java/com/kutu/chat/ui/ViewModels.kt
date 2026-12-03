@@ -34,6 +34,12 @@ import com.kutu.chat.data.workspace.WorkspaceManager
 import com.kutu.chat.data.workspace.WorkspaceRef
 import com.kutu.chat.data.workspace.CheckpointStore
 import com.kutu.chat.domain.agent.ApprovalDecision
+import com.kutu.chat.domain.agent.McpClient
+import com.kutu.chat.domain.agent.McpServerConfig
+import com.kutu.chat.domain.agent.OnlineSkillHit
+import com.kutu.chat.domain.agent.PlanDecision
+import com.kutu.chat.domain.agent.SkillEntry
+import com.kutu.chat.domain.agent.SkillManager
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
@@ -67,9 +73,12 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     /** Henüz oluşturulmamış yeni sohbet için seçili çalışma alanı ve otonom mod. */
     val pendingWorkspace = MutableStateFlow<WorkspaceRef?>(null)
     val pendingAutoApprove = MutableStateFlow(false)
+    val pendingPlanMode = MutableStateFlow(false)
     var workspaceError by mutableStateOf<String?>(null)
     var cloningGitHub by mutableStateOf(false)
     var workspaceRefreshTick by mutableStateOf(0)
+    /** `@dosya` otomatik tamamlama için bağlı çalışma alanındaki dosya yolları. */
+    var workspaceFiles by mutableStateOf<List<String>>(emptyList())
 
     var input by mutableStateOf("")
 
@@ -118,6 +127,11 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     /** Geçerli sohbetin (ya da yeni sohbetin) otonom mod durumu. */
     val activeAutoApprove: StateFlow<Boolean> = combine(chat, pendingAutoApprove) { ch, pending ->
         ch?.agentAutoApprove ?: pending
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    /** Geçerli sohbetin (ya da yeni sohbetin) Plan Modu durumu. */
+    val activePlanMode: StateFlow<Boolean> = combine(currentChatId, c.engine.planModes, pendingPlanMode) { id, modes, pending ->
+        if (id == null) pending else id in modes
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     /** Geçerli sohbetin (ya da oluşturulacak yeni sohbetin) sağlayıcısı + modeli. */
@@ -258,6 +272,14 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
         else viewModelScope.launch { chatDao.setAgentAutoApprove(id, next) }
     }
 
+    fun togglePlanMode() = setPlanMode(!activePlanMode.value)
+
+    fun setPlanMode(enabled: Boolean) {
+        val id = currentChatId.value
+        if (id == null) pendingPlanMode.value = enabled
+        else c.engine.setPlanMode(id, enabled)
+    }
+
     fun respondApproval(decision: ApprovalDecision) {
         val id = currentChatId.value ?: return
         c.engine.respondApproval(id, decision)
@@ -268,12 +290,118 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
         c.engine.answerQuestion(id, answer)
     }
 
+    fun respondPlan(decision: PlanDecision) {
+        val id = currentChatId.value ?: return
+        c.engine.respondPlan(id, decision)
+    }
+
+    fun refreshWorkspaceFiles() {
+        val uri = activeWorkspace.value?.uri.orEmpty()
+        if (uri.isBlank()) {
+            workspaceFiles = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            workspaceFiles = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    c.workspaces.open(uri).walkFiles("", maxFiles = 200)
+                        .filter { !it.isDir }
+                        .map { it.path }
+                        .sortedBy { it.lowercase() }
+                }.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    fun compactCurrentChat(onResult: (String) -> Unit) {
+        val id = currentChatId.value
+        if (id == null) {
+            onResult("Özetlenecek aktif sohbet yok.")
+            return
+        }
+        viewModelScope.launch {
+            val res = c.engine.compactChatNow(id)
+            onResult(res.getOrElse { "Sıkıştırılamadı: ${it.message}" })
+        }
+    }
+
     fun undoToolChange(messageId: Long, toolCallId: String, onResult: (String) -> Unit) {
         val id = currentChatId.value ?: return
         viewModelScope.launch {
             val res = c.engine.undoToolChange(id, messageId, toolCallId)
             onResult(res.getOrElse { "Geri alınamadı: ${it.message}" })
         }
+    }
+
+    /**
+     * Mesaj kutusundaki `/plan`, `/review`, `/skill`, `/test`, `/compact`, `/clear` slash komutlarını
+     * veya normal mesaj gönderimini yürütür.
+     */
+    fun sendWithCommands(
+        onFeedback: (String) -> Unit = {},
+        onOpenSkills: () -> Unit = {},
+    ) {
+        val trimmed = input.trim()
+        if (trimmed.startsWith("/") && pending.isEmpty()) {
+            val cmd = trimmed.substringBefore(' ').lowercase()
+            val arg = trimmed.substringAfter(' ', "").trim()
+            when (cmd) {
+                "/plan" -> {
+                    setPlanMode(true)
+                    if (arg.isBlank()) {
+                        input = ""
+                        onFeedback("Plan Modu açıldı. Görevini yaz, ajan önce onaylı plan sunacak.")
+                        return
+                    }
+                    input = arg
+                    send()
+                    return
+                }
+                "/review" -> {
+                    input = if (arg.isBlank()) {
+                        "Çalışma alanındaki değişiklikleri ve temel dosyaları `run_subagent(role=\"reviewer\", ...)` kullanarak hata, kenar durum ve güvenlik açısından incele ve önem sırasına göre raporla."
+                    } else {
+                        "`run_subagent(role=\"reviewer\", ...)` kullanarak şu konuda kod ve güvenlik incelemesi yap: $arg"
+                    }
+                    send()
+                    return
+                }
+                "/skill" -> {
+                    if (arg.isBlank() && activeWorkspace.value == null) {
+                        input = ""
+                        onOpenSkills()
+                        return
+                    }
+                    input = if (arg.isBlank()) {
+                        "Bu projenin teknoloji yığınını incele, `find_skills` ile en uygun SKILL.md becerilerini bul ve hangilerini `.kutu/skills/` içine eklemem gerektiğini öner (uygun olanları kur)."
+                    } else {
+                        "`find_skills` ile \"$arg\" konusundaki SKILL.md becerilerini ara ve uygun olanı `install_skill` ile projeye ekle."
+                    }
+                    send()
+                    return
+                }
+                "/test" -> {
+                    input = if (arg.isBlank()) {
+                        "`verify_project` aracını çalıştırarak projeyi derle/test et; hata varsa kök nedenini bulup düzelt."
+                    } else {
+                        "`verify_project(command=\"$arg\")` ile doğrulama çalıştır; hata varsa düzelt."
+                    }
+                    send()
+                    return
+                }
+                "/compact" -> {
+                    input = ""
+                    compactCurrentChat(onFeedback)
+                    return
+                }
+                "/clear" -> {
+                    input = ""
+                    clearCurrentChat { n -> onFeedback(if (n > 0) "$n mesaj temizlendi." else "Sohbet temizlendi.") }
+                    return
+                }
+            }
+        }
+        send()
     }
 
     fun send() {
@@ -288,6 +416,7 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
                 val persona = pendingPersona.value
                 val ref = activeRef.value
                 val ws = pendingWorkspace.value
+                val startPlan = pendingPlanMode.value
                 c.engine.createChat(
                     model = ref.model,
                     systemPrompt = persona?.systemPrompt.orEmpty(),
@@ -296,11 +425,14 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
                     workspaceUri = ws?.uri.orEmpty(),
                     workspaceName = ws?.name.orEmpty(),
                     agentAutoApprove = pendingAutoApprove.value,
-                )
+                ).also { newId ->
+                    if (startPlan) c.engine.setPlanMode(newId, true)
+                }
             }.also {
                 currentChatId.value = it
                 pendingPersona.value = null
                 pendingWorkspace.value = null
+                pendingPlanMode.value = false
                 c.settings.update { s -> s.copy(lastChatId = it) }
             }
             c.engine.send(id, text, files)
@@ -720,6 +852,36 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
+    // ---- MCP (Model Context Protocol) Sunucuları ----
+
+    var mcpTestingId by mutableStateOf<String?>(null)
+    var mcpStatus by mutableStateOf<String?>(null)
+
+    fun saveMcpServers(list: List<McpServerConfig>) {
+        c.settings.update { it.copy(mcpServersJson = McpClient.encodeConfigs(list)) }
+    }
+
+    fun testMcpServer(server: McpServerConfig) {
+        if (mcpTestingId != null) return
+        mcpTestingId = server.id
+        mcpStatus = null
+        viewModelScope.launch {
+            runCatching { c.mcp.listTools(server) }
+                .onSuccess { tools ->
+                    val names = tools.take(6).joinToString(", ") { it.toolName }
+                    mcpStatus = if (tools.isEmpty()) {
+                        "${server.name}: Bağlandı (araç bildirmedi)."
+                    } else {
+                        "${server.name}: Bağlandı · ${tools.size} araç ($names${if (tools.size > 6) "…" else ""})"
+                    }
+                }
+                .onFailure { e ->
+                    mcpStatus = "Hata (${server.name}): ${e.message ?: e.javaClass.simpleName}"
+                }
+            mcpTestingId = null
+        }
+    }
+
     fun update(block: (AppSettings) -> AppSettings) = c.settings.update(block)
 
     val speaking: StateFlow<Long?> get() = c.speaker.speaking
@@ -741,6 +903,124 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     fun toggleFavorite(model: String) {
         c.settings.update {
             it.copy(favoriteModels = if (model in it.favoriteModels) it.favoriteModels - model else it.favoriteModels + model)
+        }
+    }
+}
+
+class SkillsViewModel(private val c: AppContainer) : ViewModel() {
+    var installed by mutableStateOf<List<SkillEntry>>(emptyList())
+    var detectedStack by mutableStateOf<List<String>>(emptyList())
+    var searchResults by mutableStateOf<List<OnlineSkillHit>>(emptyList())
+    var loading by mutableStateOf(false)
+    var searching by mutableStateOf(false)
+    var status by mutableStateOf<String?>(null)
+
+    private var currentWorkspaceUri: String = ""
+
+    fun load(workspaceUri: String) {
+        currentWorkspaceUri = workspaceUri
+        loading = true
+        viewModelScope.launch {
+            val backend = workspaceUri.takeIf { it.isNotBlank() }?.let { runCatching { c.workspaces.open(it) }.getOrNull() }
+            val disabled = c.settings.settings.value.disabledSkills
+            installed = c.skills.discoverSkills(backend, disabled)
+            detectedStack = c.skills.detectProjectStack(backend)
+            if (searchResults.isEmpty()) {
+                searchResults = c.skills.searchSkills("", githubToken = c.settings.settings.value.githubToken, stackHints = detectedStack, limit = 12)
+            }
+            loading = false
+        }
+    }
+
+    fun search(query: String) {
+        searching = true
+        status = null
+        viewModelScope.launch {
+            runCatching {
+                c.skills.searchSkills(
+                    query = query,
+                    githubToken = c.settings.settings.value.githubToken,
+                    stackHints = detectedStack,
+                    limit = 14,
+                )
+            }.onSuccess {
+                searchResults = it
+            }.onFailure {
+                status = "Hata: ${it.message}"
+            }
+            searching = false
+        }
+    }
+
+    fun toggleEnabled(skill: SkillEntry) {
+        c.settings.update { s ->
+            val next = if (skill.name in s.disabledSkills) s.disabledSkills - skill.name else s.disabledSkills + skill.name
+            s.copy(disabledSkills = next)
+        }
+        load(currentWorkspaceUri)
+    }
+
+    fun installHit(hit: OnlineSkillHit, toProject: Boolean) {
+        loading = true
+        status = null
+        viewModelScope.launch {
+            runCatching {
+                val (desc, body) = if (hit.curatedSlug.isNotBlank()) {
+                    val curated = SkillManager.CURATED_SKILLS.first { it.name == hit.curatedSlug }
+                    curated.description to curated.instructions
+                } else {
+                    val raw = c.skills.fetchSkillFromUrl(hit.rawUrl, c.settings.settings.value.githubToken)
+                    val parsed = SkillManager.parseSkillMarkdown(raw, fallbackName = hit.name)
+                    parsed.description to raw
+                }
+                if (toProject && currentWorkspaceUri.isNotBlank()) {
+                    val backend = c.workspaces.open(currentWorkspaceUri)
+                    val entry = c.skills.installToWorkspace(backend, hit.name, desc, body)
+                    "Projeye eklendi: ${entry.path}"
+                } else {
+                    val entry = c.skills.saveGlobalSkill(hit.name, desc, body)
+                    "Global becerilere eklendi: ${entry.name}"
+                }
+            }.onSuccess { msg ->
+                status = msg
+                load(currentWorkspaceUri)
+            }.onFailure { e ->
+                status = "Hata: ${e.message ?: "Skill kurulamadı"}"
+                loading = false
+            }
+        }
+    }
+
+    fun createCustom(name: String, description: String, instructions: String, toProject: Boolean) {
+        if (name.isBlank() || instructions.isBlank()) return
+        loading = true
+        status = null
+        viewModelScope.launch {
+            runCatching {
+                if (toProject && currentWorkspaceUri.isNotBlank()) {
+                    val backend = c.workspaces.open(currentWorkspaceUri)
+                    val entry = c.skills.installToWorkspace(backend, name, description, instructions)
+                    "Özel skill projeye eklendi: ${entry.path}"
+                } else {
+                    val entry = c.skills.saveGlobalSkill(name, description, instructions)
+                    "Özel global skill eklendi: ${entry.name}"
+                }
+            }.onSuccess { msg ->
+                status = msg
+                load(currentWorkspaceUri)
+            }.onFailure { e ->
+                status = "Hata: ${e.message}"
+                loading = false
+            }
+        }
+    }
+
+    fun delete(skill: SkillEntry) {
+        viewModelScope.launch {
+            val backend = currentWorkspaceUri.takeIf { it.isNotBlank() }?.let { runCatching { c.workspaces.open(it) }.getOrNull() }
+            c.skills.deleteSkill(skill, backend)
+            status = "Silindi: ${skill.name}"
+            load(currentWorkspaceUri)
         }
     }
 }

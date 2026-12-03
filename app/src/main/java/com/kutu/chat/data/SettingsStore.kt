@@ -86,6 +86,16 @@ data class AppSettings(
     val termuxUrl: String = com.kutu.chat.domain.agent.TermuxBridge.DEFAULT_URL,
     /** Termux köprüsü güvenlik belirteci (Android Keystore'da şifreli saklanır). */
     val termuxToken: String = "",
+    /** Proje bağlandığında otomatik Repo Haritası (dosya ağacı + sembol indeksi) oluşturulsun mu? */
+    val repoMapEnabled: Boolean = true,
+    /** Ajan dosya düzenlediğinde derleme/test doğrulaması otomatik çalışıp hataları düzeltsin mi? */
+    val autoVerifyEnabled: Boolean = false,
+    /** Boşsa proje tipine göre (Gradle/npm/pytest/Cargo/Go) otomatik algılanır. */
+    val autoVerifyCommand: String = "",
+    /** Kullanıcının devre dışı bıraktığı skill adları. */
+    val disabledSkills: Set<String> = emptySet(),
+    /** Harici MCP (Model Context Protocol) sunucu yapılandırmaları (JSON, şifreli depoda saklanır). */
+    val mcpServersJson: String = "",
 ) {
     fun keyFor(provider: String): String = if (provider == Providers.NVIDIA) apiKey else providerKeys[provider].orEmpty()
 
@@ -122,6 +132,7 @@ class SettingsStore(private val context: Context) {
     private var memoryOnlyKey = ""
     private var memoryOnlyGithubToken = ""
     private var memoryOnlyTermuxToken = ""
+    private var memoryOnlyMcpJson = ""
     private val memoryOnlyKeys = HashMap<String, String>()
 
     private val _settings = MutableStateFlow(load())
@@ -204,6 +215,11 @@ class SettingsStore(private val context: Context) {
             termuxEnabled = prefs.getBoolean("termuxEnabled", d.termuxEnabled),
             termuxUrl = prefs.getString("termuxUrl", d.termuxUrl) ?: d.termuxUrl,
             termuxToken = existingTermuxToken,
+            repoMapEnabled = prefs.getBoolean("repoMapEnabled", d.repoMapEnabled),
+            autoVerifyEnabled = prefs.getBoolean("autoVerifyEnabled", d.autoVerifyEnabled),
+            autoVerifyCommand = prefs.getString("autoVerifyCommand", d.autoVerifyCommand) ?: "",
+            disabledSkills = prefs.getStringSet("disabledSkills", emptySet())?.toSet() ?: emptySet(),
+            mcpServersJson = readMcpServersJson(),
         )
     }
 
@@ -211,6 +227,7 @@ class SettingsStore(private val context: Context) {
         writeKey(s.apiKey)
         writeGithubToken(s.githubToken)
         writeTermuxToken(s.termuxToken)
+        writeMcpServersJson(s.mcpServersJson)
         writeProviderKeys(s.providerKeys)
         prefs.edit()
             .putString("customBaseUrl", s.customBaseUrl)
@@ -223,6 +240,10 @@ class SettingsStore(private val context: Context) {
             .putString("githubUser", s.githubUser)
             .putBoolean("termuxEnabled", s.termuxEnabled)
             .putString("termuxUrl", s.termuxUrl)
+            .putBoolean("repoMapEnabled", s.repoMapEnabled)
+            .putBoolean("autoVerifyEnabled", s.autoVerifyEnabled)
+            .putString("autoVerifyCommand", s.autoVerifyCommand)
+            .putStringSet("disabledSkills", s.disabledSkills)
             .putString("baseUrl", s.baseUrl)
             .putString("defaultModel", s.defaultModel)
             .putString("memoryModel", s.memoryModel)
@@ -260,6 +281,12 @@ class SettingsStore(private val context: Context) {
 
     private fun writeTermuxToken(token: String) {
         if (secure != null) secure.edit().putString("termuxToken", token).apply() else memoryOnlyTermuxToken = token
+    }
+
+    private fun readMcpServersJson(): String = secure?.getString("mcpServersJson", "").orEmpty().ifEmpty { memoryOnlyMcpJson }
+
+    private fun writeMcpServersJson(json: String) {
+        if (secure != null) secure.edit().putString("mcpServersJson", json).apply() else memoryOnlyMcpJson = json
     }
 
     private fun readProviderKey(id: String): String =

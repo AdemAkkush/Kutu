@@ -30,11 +30,13 @@ import com.kutu.chat.ui.ChatViewModel
 import com.kutu.chat.ui.MemoryViewModel
 import com.kutu.chat.ui.PersonasViewModel
 import com.kutu.chat.ui.SettingsViewModel
+import com.kutu.chat.ui.SkillsViewModel
 import com.kutu.chat.ui.personas.PersonasScreen
 import com.kutu.chat.ui.chat.ChatScreen
 import com.kutu.chat.ui.chatlist.DrawerContent
 import com.kutu.chat.ui.memory.MemoryScreen
 import com.kutu.chat.ui.settings.SettingsScreen
+import com.kutu.chat.ui.skills.SkillsScreen
 import com.kutu.chat.ui.theme.KutuTheme
 import com.kutu.chat.ui.workspace.WorkspaceExplorerScreen
 import kotlinx.coroutines.launch
@@ -59,6 +61,7 @@ class MainActivity : ComponentActivity() {
             initializer { MemoryViewModel(container) }
             initializer { SettingsViewModel(container) }
             initializer { PersonasViewModel(container) }
+            initializer { SkillsViewModel(container) }
         }
         setContent {
             val settings by container.settings.settings.collectAsStateWithLifecycle()
@@ -118,6 +121,7 @@ private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, share
                         onFeedback = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
                         onOpenMemory = { scope.launch { drawerState.close() }; nav.navigate("memory") },
                         onOpenPersonas = { scope.launch { drawerState.close() }; nav.navigate("personas") },
+                        onOpenSkills = { scope.launch { drawerState.close() }; nav.navigate("skills") },
                         onOpenSettings = { scope.launch { drawerState.close() }; nav.navigate("settings") },
                     )
                 },
@@ -130,6 +134,7 @@ private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, share
                     onOpenMemory = { nav.navigate("memory") },
                     onOpenPersonas = { nav.navigate("personas") },
                     onOpenWorkspaceExplorer = { nav.navigate("workspace") },
+                    onOpenSkills = { nav.navigate("skills") },
                 )
             }
         }
@@ -146,6 +151,16 @@ private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, share
                     chatVm.insertTemplate(refText)
                     nav.popBackStack()
                 },
+                onBack = { nav.popBackStack() },
+            )
+        }
+        composable("skills") {
+            val ws by chatVm.activeWorkspace.collectAsStateWithLifecycle()
+            val vm: SkillsViewModel = viewModel(factory = factory)
+            SkillsScreen(
+                vm = vm,
+                workspaceUri = ws?.uri.orEmpty(),
+                workspaceName = ws?.name.orEmpty(),
                 onBack = { nav.popBackStack() },
             )
         }

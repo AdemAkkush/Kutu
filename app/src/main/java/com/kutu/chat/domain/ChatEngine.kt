@@ -28,9 +28,17 @@ import com.kutu.chat.domain.agent.AgentToolExecutor
 import com.kutu.chat.domain.agent.AgentToolRecord
 import com.kutu.chat.domain.agent.AgentTools
 import com.kutu.chat.domain.agent.ApprovalDecision
+import com.kutu.chat.domain.agent.McpClient
+import com.kutu.chat.domain.agent.McpRemoteTool
 import com.kutu.chat.domain.agent.PendingApproval
+import com.kutu.chat.domain.agent.PendingPlan
 import com.kutu.chat.domain.agent.PendingQuestion
+import com.kutu.chat.domain.agent.PlanData
+import com.kutu.chat.domain.agent.PlanDecision
+import com.kutu.chat.domain.agent.ProjectVerifier
 import com.kutu.chat.domain.agent.PromptToolProtocol
+import com.kutu.chat.domain.agent.RepoMapBuilder
+import com.kutu.chat.domain.agent.SkillManager
 import com.kutu.chat.domain.agent.TermuxBridge
 import com.kutu.chat.domain.agent.ToolStatus
 import java.util.concurrent.ConcurrentHashMap
@@ -50,6 +58,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /** Şu anda akmakta olan bir yanıt. UI bunu veritabanındaki yer tutucu mesajın üstüne bindirir. */
 data class Generation(
@@ -65,6 +78,8 @@ data class Generation(
     val pendingApproval: PendingApproval? = null,
     /** Modelin ask_user ile sorduğu ve yanıt bekleyen etkileşimli soru. */
     val pendingQuestion: PendingQuestion? = null,
+    /** Plan modunda modelin submit_plan ile sunduğu ve onay bekleyen uygulama planı. */
+    val pendingPlan: PendingPlan? = null,
     /** Kodlama ajanı döngü adımı (0 = normal sohbet). */
     val agentStep: Int = 0,
     /** Kodlama ajanı için maksimum adım sayısı (0 = sınırsız). */
@@ -92,6 +107,8 @@ class ChatEngine(
     private val checkpoints: CheckpointStore? = null,
     private val githubSync: GitHubSyncManager? = null,
     private val termuxBridge: TermuxBridge? = null,
+    private val skillManager: SkillManager? = null,
+    private val mcpClient: McpClient? = null,
 ) {
     private val chats = db.chatDao()
     private val messages = db.messageDao()
@@ -100,12 +117,17 @@ class ChatEngine(
     private val _generations = MutableStateFlow<Map<Long, Generation>>(emptyMap())
     val generations: StateFlow<Map<Long, Generation>> = _generations.asStateFlow()
 
+    private val _planModes = MutableStateFlow<Set<Long>>(emptySet())
+    /** Plan modu (önce salt-okunur tasarla, onayla, sonra uygula) açık olan sohbet kimlikleri. */
+    val planModes: StateFlow<Set<Long>> = _planModes.asStateFlow()
+
     private val _events = MutableSharedFlow<EngineEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<EngineEvent> = _events.asSharedFlow()
 
     private val jobs = ConcurrentHashMap<Long, Job>()
     private val pendingApprovals = ConcurrentHashMap<Long, CompletableDeferred<ApprovalDecision>>()
     private val pendingQuestions = ConcurrentHashMap<Long, CompletableDeferred<String>>()
+    private val pendingPlans = ConcurrentHashMap<Long, CompletableDeferred<PlanDecision>>()
 
     private val _activeJobs = MutableStateFlow(0)
     /** Çalışan üretim / arka plan işi sayısı. Sıfırdan büyükken uygulama ön plan servisiyle canlı tutulur. */
@@ -204,6 +226,34 @@ class ChatEngine(
     /** Modelin `ask_user` ile sorduğu soruya kullanıcının yanıtını iletir. */
     fun answerQuestion(chatId: Long, answer: String) {
         pendingQuestions[chatId]?.complete(answer)
+    }
+
+    /** Plan modunu (salt-okunur tasarla → onayla → uygula) açar veya kapatır. */
+    fun setPlanMode(chatId: Long, enabled: Boolean) {
+        _planModes.update { if (enabled) it + chatId else it - chatId }
+    }
+
+    fun isPlanMode(chatId: Long): Boolean = chatId in _planModes.value
+
+    /** Plan modunda sunulan uygulama planına kullanıcının onayını veya revizyon talebini iletir. */
+    fun respondPlan(chatId: Long, decision: PlanDecision) {
+        if (decision.approved) setPlanMode(chatId, false)
+        pendingPlans[chatId]?.complete(decision)
+    }
+
+    /** Sohbet bağlamını şimdi özetleyip sıkıştırır (`/compact` komutu). */
+    suspend fun compactChatNow(chatId: Long): Result<String> = runCatching {
+        if (isGenerating(chatId)) error("Yanıt üretimi sürerken sıkıştırma yapılamaz.")
+        val chat = chats.get(chatId) ?: error("Sohbet bulunamadı.")
+        val pending = messages.list(chatId).filter {
+            it.id > chat.summarizedUpTo && it.status == STATUS_DONE && (it.content.isNotBlank() || it.attachments.isNotBlank())
+        }
+        if (pending.size <= 2) return@runCatching "Özetlenecek kadar uzun mesaj geçmişi yok."
+        val toFold = pending.dropLast(minOf(4, pending.size - 1))
+        val summary = stripThinking(background(MemoryLogic.summaryMessages(chat.summary, toFold), 800, chat)).trim()
+        if (summary.isBlank()) error("Özet oluşturulamadı.")
+        chats.setSummary(chatId, summary, toFold.last().id)
+        "${toFold.size} eski mesaj özetlenerek bağlam sıkıştırıldı."
     }
 
     /** Bir araç çağrısının dosya değişikliğini kayıtlı kontrol noktasından geri alır. */
@@ -331,6 +381,7 @@ class ChatEngine(
     fun stop(chatId: Long) {
         pendingApprovals.remove(chatId)?.cancel()
         pendingQuestions.remove(chatId)?.cancel()
+        pendingPlans.remove(chatId)?.cancel()
         jobs[chatId]?.cancel()
     }
 
@@ -339,6 +390,8 @@ class ChatEngine(
         pendingApprovals.clear()
         pendingQuestions.values.forEach { it.cancel() }
         pendingQuestions.clear()
+        pendingPlans.values.forEach { it.cancel() }
+        pendingPlans.clear()
         jobs.values.forEach { it.cancel() }
     }
 
@@ -604,6 +657,7 @@ class ChatEngine(
         var notice = ""
         var pendingApproval: PendingApproval? = null
         var pendingQuestion: PendingQuestion? = null
+        var pendingPlan: PendingPlan? = null
         var currentStep = 1
         var lastUi = 0L
         var lastDb = 0L
@@ -631,6 +685,7 @@ class ChatEngine(
                     toolEvents = toolRecords.toList(),
                     pendingApproval = pendingApproval,
                     pendingQuestion = pendingQuestion,
+                    pendingPlan = pendingPlan,
                     agentStep = currentStep,
                     agentMaxSteps = if (unlimitedSteps) 0 else maxSteps,
                 ))
@@ -652,6 +707,44 @@ class ChatEngine(
                 val rulePath = listOf("KUTU.md", ".kutu/rules.md").firstOrNull { backend.exists(it) && !backend.isDirectory(it) }
                 if (rulePath != null) backend.readFile(rulePath, maxBytes = 12_000) else ""
             }.getOrDefault("")
+            val repoMap = if (liveSettings.repoMapEnabled) {
+                runCatching { RepoMapBuilder.build(backend) }.getOrDefault("")
+            } else ""
+            val mgr = skillManager
+            val skillsIndex = if (mgr != null) {
+                runCatching {
+                    val discovered = mgr.discoverSkills(backend, liveSettings.disabledSkills)
+                    val stack = mgr.detectProjectStack(backend)
+                    SkillManager.buildPromptIndex(discovered, stack)
+                }.getOrDefault("")
+            } else ""
+
+            // Harici MCP sunucularından araçları keşfet (çevrimdışı sunucu varsa kısa zaman aşımıyla atla).
+            val mcpConfigs = McpClient.parseConfigs(liveSettings.mcpServersJson).filter { it.enabled && it.url.isNotBlank() }
+            val discoveredMcpTools = ArrayList<McpRemoteTool>()
+            val connectedMcpNames = ArrayList<String>()
+            if (mcpClient != null && mcpConfigs.isNotEmpty()) {
+                notice = "MCP araçları bağlanıyor…"
+                publish()
+                for (cfg in mcpConfigs) {
+                    val tools = withTimeoutOrNull(8_000L) {
+                        runCatching { mcpClient.listTools(cfg) }.getOrNull()
+                    }
+                    if (!tools.isNullOrEmpty()) {
+                        discoveredMcpTools.addAll(tools)
+                        connectedMcpNames.add(cfg.name.ifBlank { cfg.id })
+                    }
+                }
+            }
+
+            // Kullanıcının son mesajındaki @dosya etiketlerini otomatik ön-bağlam olarak ekle.
+            val lastUserContent = baseContext.lastOrNull { it.role == "user" }?.content.orEmpty()
+            val mentionedFilesContext = runCatching { resolveMentionedFilesContext(backend, lastUserContent) }.getOrDefault("")
+
+            var planModeActive = isPlanMode(chatId)
+            var modifiedCodeInTurn = false
+            var autoVerifyAttempts = 0
+
             val executor = AgentToolExecutor(
                 backend = backend,
                 checkpoints = checkpoints,
@@ -662,6 +755,30 @@ class ChatEngine(
                 termuxBridge = if (hasTermux) termuxBridge else null,
                 termuxUrl = liveSettings.termuxUrl,
                 termuxToken = liveSettings.termuxToken,
+                skillManager = skillManager,
+                disabledSkills = liveSettings.disabledSkills,
+                mcpClient = mcpClient,
+                mcpTools = discoveredMcpTools,
+                projectRules = projectRules,
+                customVerifyCommand = liveSettings.autoVerifyCommand,
+                termuxEnabled = hasTermux,
+                subagentRunner = { role, task, useBg ->
+                    runIsolatedSubagent(
+                        role = role,
+                        task = task,
+                        useBackgroundModel = useBg,
+                        parentRef = ref,
+                        backend = backend,
+                        workspaceUri = chat.workspaceUri,
+                        workspaceName = chat.workspaceName.ifBlank { "Proje" },
+                        repoMap = repoMap,
+                        skillsIndex = skillsIndex,
+                        projectRules = projectRules,
+                        hasGitHub = gitLink != null,
+                        mcpTools = discoveredMcpTools,
+                        liveSettings = liveSettings,
+                    )
+                },
             )
             var usePromptFallback = false
 
@@ -677,8 +794,12 @@ class ChatEngine(
                     githubBranch = gitLink?.branch.orEmpty(),
                     hasTermux = hasTermux,
                     projectRules = projectRules,
+                    repoMap = repoMap,
+                    skillsIndex = skillsIndex,
+                    planMode = planModeActive,
+                    mcpServerNames = connectedMcpNames,
                 )
-                return ChatMessageDto("system", baseSys + agentAppendix)
+                return ChatMessageDto("system", baseSys + agentAppendix + mentionedFilesContext)
             }
 
             val conversation = ArrayList<ChatMessageDto>().apply {
@@ -690,6 +811,9 @@ class ChatEngine(
                 includeShell = hasShell,
                 includeGitHub = gitLink != null,
                 includeTermux = hasTermux,
+                includePlanTool = true,
+                includeSubagent = true,
+                mcpTools = discoveredMcpTools,
             )
             // Kodlama ajanı araç çağrılarında düşük sıcaklık kullanmak JSON ve örnekleme çökmesini (anlamsız metni) önler.
             val agentTemperature = settings.temperature.coerceAtMost(0.3f)
@@ -832,6 +956,68 @@ class ChatEngine(
                 liveStepReasoning = ""
 
                 if (calls.isEmpty()) {
+                    // Otomatik Doğrulama & Kendi Kendini Düzeltme (Verify & Self-Heal Hook)
+                    if (!planModeActive && modifiedCodeInTurn && liveSettings.autoVerifyEnabled && autoVerifyAttempts < 2 && step < maxSteps) {
+                        val verifySpec = ProjectVerifier.detect(backend, liveSettings.autoVerifyCommand, projectRules)
+                        if (verifySpec != null && (hasTermux || !verifySpec.requiresTermux)) {
+                            autoVerifyAttempts++
+                            val vStart = System.currentTimeMillis()
+                            val vIdx = toolRecords.size
+                            toolRecords.add(
+                                AgentToolRecord(
+                                    id = "autoverify_$autoVerifyAttempts",
+                                    name = AgentTools.VERIFY_PROJECT,
+                                    summary = "Otomatik doğrulama: ${verifySpec.command}",
+                                    status = ToolStatus.RUNNING,
+                                ),
+                            )
+                            notice = "Otomatik doğrulama çalışıyor: ${verifySpec.command}…"
+                            publish()
+                            val vRes = ProjectVerifier.run(
+                                backend = backend,
+                                spec = verifySpec,
+                                termux = termuxBridge,
+                                termuxEnabled = hasTermux,
+                                termuxUrl = liveSettings.termuxUrl,
+                                termuxToken = liveSettings.termuxToken,
+                            )
+                            if (vRes.skippedReason.isNotBlank()) {
+                                toolRecords[vIdx] = toolRecords[vIdx].copy(
+                                    status = ToolStatus.COMPLETED,
+                                    output = vRes.skippedReason,
+                                    durationMs = System.currentTimeMillis() - vStart,
+                                )
+                                publish()
+                                break
+                            } else if (vRes.passed) {
+                                toolRecords[vIdx] = toolRecords[vIdx].copy(
+                                    status = ToolStatus.COMPLETED,
+                                    output = "✓ Doğrulama geçti (${vRes.command})\n${vRes.output.take(1500)}",
+                                    durationMs = System.currentTimeMillis() - vStart,
+                                )
+                                publish()
+                                break
+                            } else {
+                                toolRecords[vIdx] = toolRecords[vIdx].copy(
+                                    status = ToolStatus.ERROR,
+                                    output = "✗ Doğrulama başarısız (çıkış=${vRes.exitCode})\n${vRes.output.take(3000)}",
+                                    durationMs = System.currentTimeMillis() - vStart,
+                                )
+                                modifiedCodeInTurn = false
+                                conversation.add(ChatMessageDto(role = "assistant", content = visibleStepText))
+                                conversation.add(
+                                    ChatMessageDto(
+                                        role = "user",
+                                        content = "[Auto-Verify Failed ($autoVerifyAttempts/2)] Command `${vRes.command}` exited with code ${vRes.exitCode}.\n" +
+                                            "Fix the errors below before giving your final answer:\n\n${vRes.output.take(4000)}",
+                                    ),
+                                )
+                                notice = "Doğrulama hatası bulundu; ajan kendini düzeltiyor ($autoVerifyAttempts/2)…"
+                                publish()
+                                continue
+                            }
+                        }
+                    }
                     publish()
                     break
                 }
@@ -845,6 +1031,61 @@ class ChatEngine(
 
                 for (call in calls) {
                     val tStart = System.currentTimeMillis()
+                    if (call.function.name == AgentTools.SUBMIT_PLAN) {
+                        val planData = parsePlanData(call.function.arguments)
+                        val recordIdx = toolRecords.size
+                        toolRecords.add(
+                            AgentToolRecord(
+                                id = call.id,
+                                name = AgentTools.SUBMIT_PLAN,
+                                summary = planData.title,
+                                argumentsJson = call.function.arguments,
+                                status = ToolStatus.AWAITING_APPROVAL,
+                                output = NvidiaApi.JSON.encodeToString(PlanData.serializer(), planData),
+                            ),
+                        )
+                        pendingPlan = PendingPlan(call.id, planData)
+                        notice = "Plan onayınız bekleniyor: ${planData.title}"
+                        publish()
+
+                        val pGate = CompletableDeferred<PlanDecision>()
+                        pendingPlans[chatId] = pGate
+                        val decision = try {
+                            pGate.await()
+                        } finally {
+                            pendingPlans.remove(chatId, pGate)
+                            pendingPlan = null
+                        }
+
+                        val toolModelOutput: String
+                        if (decision.approved) {
+                            planModeActive = false
+                            setPlanMode(chatId, false)
+                            conversation[0] = buildConversationSystem(promptFallback = usePromptFallback)
+                            toolRecords[recordIdx] = toolRecords[recordIdx].copy(
+                                status = ToolStatus.COMPLETED,
+                                durationMs = System.currentTimeMillis() - tStart,
+                            )
+                            toolModelOutput = "Plan APPROVED by user. Plan Mode is now OFF — proceed to implement the approved plan step by step."
+                        } else {
+                            val fb = decision.feedback.trim().ifBlank { "Planı yeniden gözden geçir." }
+                            toolRecords[recordIdx] = toolRecords[recordIdx].copy(
+                                status = ToolStatus.REJECTED,
+                                durationMs = System.currentTimeMillis() - tStart,
+                            )
+                            toolModelOutput = "User requested plan revision: $fb. Stay in Plan Mode and call submit_plan again once revised."
+                        }
+                        if (nativeCalls.isNotEmpty()) {
+                            conversation.add(ChatMessageDto(role = "tool", content = toolModelOutput, toolCallId = call.id, name = call.function.name))
+                        } else {
+                            conversation.add(ChatMessageDto(role = "user", content = PromptToolProtocol.formatToolResult(call, toolModelOutput)))
+                        }
+                        current = current.copy(content = fullText.toString(), reasoning = fullReasoning.toString(), toolEvents = AgentToolEvents.encode(toolRecords))
+                        messages.update(current)
+                        publish()
+                        continue
+                    }
+
                     val prepared = executor.prepare(call.id, call.function.name, call.function.arguments)
                     val recordIdx = toolRecords.size
                     toolRecords.add(
@@ -863,7 +1104,15 @@ class ChatEngine(
                     publish()
 
                     val toolModelOutput: String
-                    if (prepared.preError == null && prepared.pendingQuestion != null) {
+                    if (planModeActive && prepared.mutating) {
+                        val blocked = "Plan Modu aktif: dosya/komut değişikliği yapılamaz. Önce `submit_plan` ile planı kullanıcı onayına sunun."
+                        toolRecords[recordIdx] = toolRecords[recordIdx].copy(
+                            status = ToolStatus.REJECTED,
+                            output = blocked,
+                            durationMs = System.currentTimeMillis() - tStart,
+                        )
+                        toolModelOutput = "Blocked: $blocked"
+                    } else if (prepared.preError == null && prepared.pendingQuestion != null) {
                         // Etkileşimli anket/soru aracı: otonom mod açık olsa bile kullanıcı yanıtını bekler.
                         toolRecords[recordIdx] = toolRecords[recordIdx].copy(status = ToolStatus.AWAITING_ANSWER)
                         pendingQuestion = prepared.pendingQuestion
@@ -936,6 +1185,9 @@ class ChatEngine(
                             notice = "${AgentTools.displayTitle(call.function.name)} çalışıyor…"
                             publish()
                             val res = executor.execute(prepared)
+                            if (res.ok && AgentTools.isCodeModifyingTool(call.function.name)) {
+                                modifiedCodeInTurn = true
+                            }
                             toolRecords[recordIdx] = toolRecords[recordIdx].copy(
                                 status = if (res.ok) ToolStatus.COMPLETED else ToolStatus.ERROR,
                                 diff = res.diff,
@@ -985,6 +1237,7 @@ class ChatEngine(
             withContext(NonCancellable) {
                 pendingApprovals.remove(chatId)?.cancel()
                 pendingQuestions.remove(chatId)?.cancel()
+                pendingPlans.remove(chatId)?.cancel()
                 val settled = toolRecords.map {
                     if (it.status == ToolStatus.RUNNING || it.status == ToolStatus.AWAITING_APPROVAL || it.status == ToolStatus.AWAITING_ANSWER) {
                         it.copy(status = ToolStatus.REJECTED, output = it.output.ifBlank { "Durduruldu." })
@@ -1174,6 +1427,183 @@ class ChatEngine(
         val summary = stripThinking(background(MemoryLogic.summaryMessages(chat.summary, toFold), 700, chat)).trim()
         if (summary.isBlank()) return
         chats.setSummary(chatId, summary, toFold.last().id)
+    }
+
+    /**
+     * Ana sohbet bağlamını kirletmeden salt-okunur araçlarla çalışan izole alt ajan (`run_subagent`).
+     * Kod tabanı araştırması, log analizi veya kod/güvenlik incelemesi yapıp kısa rapor döner.
+     */
+    private suspend fun runIsolatedSubagent(
+        role: String,
+        task: String,
+        useBackgroundModel: Boolean,
+        parentRef: ModelRef,
+        backend: WorkspaceBackend,
+        workspaceUri: String,
+        workspaceName: String,
+        repoMap: String,
+        skillsIndex: String,
+        projectRules: String,
+        hasGitHub: Boolean,
+        mcpTools: List<McpRemoteTool>,
+        liveSettings: com.kutu.chat.data.AppSettings,
+    ): String {
+        val bgRef = liveSettings.memoryRef
+        val chosenRef = if (
+            useBackgroundModel &&
+            bgRef.model.isNotBlank() &&
+            bgRef.key !in liveSettings.unavailableModels &&
+            liveSettings.forProvider(bgRef.provider).apiKey.isNotBlank()
+        ) bgRef else parentRef
+        val subSettings = liveSettings.forProvider(chosenRef.provider)
+        val completionTokens = Providers.byId(chosenRef.provider)?.completionTokensParam == true
+
+        val roleGuide = when (role.lowercase()) {
+            "reviewer" -> "You are an expert senior Code & Security Reviewer. Inspect the workspace diff and modified/referenced files thoroughly. Report bugs, edge cases, security issues, and concrete file:line suggestions ordered by severity. Never edit files."
+            "planner" -> "You are an expert Software Architect. Investigate the codebase structure and return a crisp, actionable implementation design with exact file paths, symbols, and trade-offs. Never edit files."
+            else -> "You are a focused Codebase Researcher. Use read-only tools to investigate the task thoroughly and return a concise, factual summary with exact file paths and line numbers. Never edit files."
+        }
+
+        val subSys = buildString {
+            appendLine(roleGuide)
+            appendLine("Project: $workspaceName")
+            if (repoMap.isNotBlank()) {
+                appendLine("\n### Repository Map")
+                appendLine(repoMap.take(3_500))
+            }
+            if (skillsIndex.isNotBlank()) {
+                appendLine("\n### Skills")
+                appendLine(skillsIndex.take(1_200))
+            }
+            if (projectRules.isNotBlank()) {
+                appendLine("\n### Project Rules (KUTU.md)")
+                appendLine(projectRules.take(2_000))
+            }
+            appendLine("\nReturn your final report concisely in Turkish with exact file paths.")
+        }
+
+        val subTools = AgentTools.definitions(
+            includeShell = false,
+            includeGitHub = hasGitHub,
+            includeTermux = false,
+            includePlanTool = false,
+            includeSubagent = false,
+            mcpTools = mcpTools,
+            readOnlyOnly = true,
+        )
+        val subExecutor = AgentToolExecutor(
+            backend = backend,
+            checkpoints = checkpoints,
+            chatId = 0L,
+            workspaceUri = workspaceUri,
+            githubSync = githubSync,
+            githubToken = liveSettings.githubToken,
+            skillManager = skillManager,
+            disabledSkills = liveSettings.disabledSkills,
+            mcpClient = mcpClient,
+            mcpTools = mcpTools,
+            projectRules = projectRules,
+        )
+
+        val conv = ArrayList<ChatMessageDto>().apply {
+            add(ChatMessageDto("system", subSys))
+            add(ChatMessageDto("user", task))
+        }
+
+        val maxSubSteps = 10
+        var finalReport = ""
+        for (step in 1..maxSubSteps) {
+            val textBuf = StringBuilder()
+            val callAccs = LinkedHashMap<Int, ToolCallAccumulator>()
+            val req = ChatRequest(
+                model = chosenRef.model,
+                messages = conv,
+                stream = true,
+                temperature = 0.2f,
+                maxTokens = minOf(subSettings.maxTokens, 4096).takeIf { !completionTokens },
+                maxCompletionTokens = minOf(subSettings.maxTokens, 4096).takeIf { completionTokens },
+                tools = subTools,
+                toolChoice = "auto",
+            )
+            api.streamChat(subSettings, req).collect { ev ->
+                if (ev is StreamEvent.Chunk) {
+                    if (ev.content.isNotEmpty()) textBuf.append(ev.content)
+                    for (d in ev.toolCallDeltas) {
+                        val acc = callAccs.getOrPut(d.index) { ToolCallAccumulator() }
+                        if (!d.id.isNullOrBlank()) acc.id = d.id
+                        if (!d.function?.name.isNullOrBlank()) acc.name.append(d.function!!.name)
+                        if (!d.function?.arguments.isNullOrEmpty()) acc.arguments.append(d.function!!.arguments)
+                    }
+                }
+            }
+            val stepText = textBuf.toString().trim()
+            val calls = callAccs.entries.sortedBy { it.key }.mapIndexedNotNull { idx, (_, acc) ->
+                val fn = acc.name.toString().trim()
+                if (fn.isEmpty()) null else ToolCallDto(acc.id.ifBlank { "sub_${step}_$idx" }, function = ToolCallFunctionDto(fn, acc.arguments.toString()))
+            }
+            if (calls.isEmpty()) {
+                finalReport = stepText
+                break
+            }
+            conv.add(ChatMessageDto(role = "assistant", content = stepText, toolCalls = calls))
+            for (c in calls) {
+                val prepared = subExecutor.prepare(c.id, c.function.name, c.function.arguments)
+                val out = if (prepared.mutating) {
+                    "Alt ajan salt-okunurdur; değişiklik yapılamaz."
+                } else {
+                    subExecutor.execute(prepared).modelOutput
+                }
+                conv.add(ChatMessageDto(role = "tool", content = out.take(12_000), toolCallId = c.id, name = c.function.name))
+            }
+            if (step == maxSubSteps && finalReport.isBlank()) {
+                finalReport = stepText.ifBlank { "Alt ajan maksimum araştırma adımına ($maxSubSteps) ulaştı." }
+            }
+        }
+        return "[Alt Ajan · $role · ${chosenRef.display}]\n\n${finalReport.ifBlank { "(Rapor üretilemedi)" }}"
+    }
+
+    private fun parsePlanData(rawArgs: String): PlanData {
+        val obj = runCatching { NvidiaApi.JSON.parseToJsonElement(rawArgs.ifBlank { "{}" }) as? JsonObject }.getOrNull()
+            ?: JsonObject(emptyMap())
+        val title = (obj["title"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifBlank { "Uygulama Planı" }
+        val summary = (obj["summary"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+        val steps = (obj["steps"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotBlank) }.orEmpty()
+        val files = (obj["files"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotBlank) }.orEmpty()
+        return PlanData(title = title, summary = summary, steps = steps, files = files)
+    }
+
+    /** Kullanıcı mesajındaki `@path/to/file` etiketlerini çözüp dosya içeriklerini ön-bağlam olarak ekler. */
+    private suspend fun resolveMentionedFilesContext(backend: WorkspaceBackend, userText: String): String {
+        if ('@' !in userText) return ""
+        val matches = Regex("""(?:^|\s)@([A-Za-z0-9._/\-]+\.[A-Za-z0-9]+)""").findAll(userText)
+            .map { it.groupValues[1].trim() }
+            .distinct()
+            .take(3)
+            .toList()
+        if (matches.isEmpty()) return ""
+
+        val resolved = ArrayList<Pair<String, String>>()
+        for (rawRef in matches) {
+            val direct = runCatching { com.kutu.chat.data.workspace.WorkspaceBackend.normalizeRelative(rawRef) }.getOrNull().orEmpty()
+            val targetPath = when {
+                direct.isNotBlank() && backend.exists(direct) && !backend.isDirectory(direct) -> direct
+                else -> {
+                    // Kısa dosya adıyla (@ChatEngine.kt gibi) çalışma alanında eşleştir
+                    runCatching { backend.walkFiles("", maxFiles = 300) }.getOrDefault(emptyList())
+                        .firstOrNull { !it.isDir && (it.path.equals(direct, ignoreCase = true) || it.name.equals(rawRef, ignoreCase = true)) }
+                        ?.path
+                }
+            } ?: continue
+            val content = runCatching { backend.readFile(targetPath, maxBytes = 8_000) }.getOrNull() ?: continue
+            resolved.add(targetPath to content)
+        }
+        if (resolved.isEmpty()) return ""
+        return buildString {
+            append("\n\n### User-Referenced Workspace Files (@mentions)\n")
+            for ((path, body) in resolved) {
+                append("\n#### `$path`\n```\n").append(body.take(8_000)).append("\n```\n")
+            }
+        }
     }
 
     companion object {

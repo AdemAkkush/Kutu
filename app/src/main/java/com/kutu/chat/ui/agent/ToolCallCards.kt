@@ -108,12 +108,22 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.FactCheck
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Verified
 import com.kutu.chat.data.api.NvidiaApi
 import com.kutu.chat.domain.agent.AgentToolRecord
 import com.kutu.chat.domain.agent.AgentTools
 import com.kutu.chat.domain.agent.ApprovalDecision
 import com.kutu.chat.domain.agent.PendingApproval
+import com.kutu.chat.domain.agent.PendingPlan
 import com.kutu.chat.domain.agent.PendingQuestion
+import com.kutu.chat.domain.agent.PlanData
+import com.kutu.chat.domain.agent.PlanDecision
 import com.kutu.chat.domain.agent.TodoItem
 import com.kutu.chat.domain.agent.ToolStatus
 import com.kutu.chat.domain.agent.WebPreviewData
@@ -121,23 +131,30 @@ import com.kutu.chat.ui.theme.LocalCodeColors
 import com.kutu.chat.ui.theme.LocalDarkTheme
 import kotlinx.coroutines.delay
 
-private enum class ToolCategory { EXPLORE, FILE_EDIT, TERMINAL, GITHUB, QUESTION, TODO, PREVIEW }
+private enum class ToolCategory { EXPLORE, FILE_EDIT, TERMINAL, GITHUB, QUESTION, TODO, PREVIEW, PLAN, SUBAGENT, SKILL, MCP }
 
-private fun categorizeTool(name: String): ToolCategory = when (name) {
-    AgentTools.ASK_USER -> ToolCategory.QUESTION
-    AgentTools.TODO_WRITE -> ToolCategory.TODO
-    AgentTools.PREVIEW_WEB -> ToolCategory.PREVIEW
-    AgentTools.WRITE_FILE, AgentTools.EDIT_FILE, AgentTools.MULTI_EDIT,
-    AgentTools.DELETE_FILE, AgentTools.MOVE_FILE, AgentTools.PROJECT_MEMORY,
-    -> ToolCategory.FILE_EDIT
-    AgentTools.RUN_SHELL, AgentTools.TERMUX_RUN,
-    AgentTools.TERMUX_BG_START, AgentTools.TERMUX_BG_LOGS, AgentTools.TERMUX_BG_STOP,
-    -> ToolCategory.TERMINAL
-    AgentTools.GITHUB_STATUS, AgentTools.GITHUB_PULL, AgentTools.GITHUB_PUSH,
-    AgentTools.GITHUB_CREATE_BRANCH, AgentTools.GITHUB_CI_STATUS, AgentTools.GITHUB_CI_LOGS,
-    AgentTools.GITHUB_RUN_WORKFLOW, AgentTools.GITHUB_ISSUES, AgentTools.GITHUB_CREATE_PR,
-    AgentTools.GITHUB_PR_DIFF, AgentTools.GITHUB_DOWNLOAD_RELEASE,
-    -> ToolCategory.GITHUB
+private fun categorizeTool(name: String): ToolCategory = when {
+    name == AgentTools.ASK_USER -> ToolCategory.QUESTION
+    name == AgentTools.TODO_WRITE -> ToolCategory.TODO
+    name == AgentTools.PREVIEW_WEB -> ToolCategory.PREVIEW
+    name == AgentTools.SUBMIT_PLAN -> ToolCategory.PLAN
+    name == AgentTools.RUN_SUBAGENT -> ToolCategory.SUBAGENT
+    name in setOf(AgentTools.LIST_SKILLS, AgentTools.LOAD_SKILL, AgentTools.FIND_SKILLS, AgentTools.INSTALL_SKILL) -> ToolCategory.SKILL
+    name.startsWith("mcp__") -> ToolCategory.MCP
+    name in setOf(
+        AgentTools.WRITE_FILE, AgentTools.EDIT_FILE, AgentTools.MULTI_EDIT,
+        AgentTools.DELETE_FILE, AgentTools.MOVE_FILE, AgentTools.PROJECT_MEMORY,
+    ) -> ToolCategory.FILE_EDIT
+    name in setOf(
+        AgentTools.RUN_SHELL, AgentTools.TERMUX_RUN, AgentTools.VERIFY_PROJECT,
+        AgentTools.TERMUX_BG_START, AgentTools.TERMUX_BG_LOGS, AgentTools.TERMUX_BG_STOP,
+    ) -> ToolCategory.TERMINAL
+    name in setOf(
+        AgentTools.GITHUB_STATUS, AgentTools.GITHUB_PULL, AgentTools.GITHUB_PUSH,
+        AgentTools.GITHUB_CREATE_BRANCH, AgentTools.GITHUB_CI_STATUS, AgentTools.GITHUB_CI_LOGS,
+        AgentTools.GITHUB_RUN_WORKFLOW, AgentTools.GITHUB_ISSUES, AgentTools.GITHUB_CREATE_PR,
+        AgentTools.GITHUB_PR_DIFF, AgentTools.GITHUB_DOWNLOAD_RELEASE,
+    ) -> ToolCategory.GITHUB
     else -> ToolCategory.EXPLORE
 }
 
@@ -186,13 +203,15 @@ fun ToolCallList(
     events: List<AgentToolRecord>,
     pendingApproval: PendingApproval?,
     pendingQuestion: PendingQuestion? = null,
+    pendingPlan: PendingPlan? = null,
     canUndo: Boolean,
     onApproval: (ApprovalDecision) -> Unit,
     onAnswerQuestion: (String) -> Unit = {},
+    onRespondPlan: (PlanDecision) -> Unit = {},
     onUndo: (String) -> Unit,
 ) {
     if (events.isEmpty()) return
-    val grouped = remember(events, pendingApproval?.toolCallId, pendingQuestion?.toolCallId) {
+    val grouped = remember(events, pendingApproval?.toolCallId, pendingQuestion?.toolCallId, pendingPlan?.toolCallId) {
         groupToolRecords(events, pendingApproval?.toolCallId)
     }
     Column(
@@ -206,8 +225,28 @@ fun ToolCallList(
                     val record = item.record
                     val awaitingApproval = record.status == ToolStatus.AWAITING_APPROVAL && pendingApproval?.toolCallId == record.id
                     val awaitingAnswer = record.status == ToolStatus.AWAITING_ANSWER && pendingQuestion?.toolCallId == record.id
+                    val awaitingPlan = record.name == AgentTools.SUBMIT_PLAN && pendingPlan?.toolCallId == record.id
                     val undoable = canUndo && record.status == ToolStatus.COMPLETED && record.checkpointId.isNotBlank()
                     when {
+                        awaitingPlan -> PlanApprovalCard(
+                            record = record,
+                            plan = pendingPlan!!.plan,
+                            interactive = true,
+                            onRespond = onRespondPlan,
+                        )
+                        categorizeTool(record.name) == ToolCategory.PLAN -> {
+                            val parsed = remember(record.output) {
+                                runCatching { NvidiaApi.JSON.decodeFromString<PlanData>(record.output) }.getOrElse {
+                                    PlanData(title = record.summary)
+                                }
+                            }
+                            PlanApprovalCard(
+                                record = record,
+                                plan = parsed,
+                                interactive = false,
+                                onRespond = {},
+                            )
+                        }
                         awaitingAnswer -> AskUserCard(
                             record = record,
                             question = pendingQuestion!!,
@@ -226,6 +265,9 @@ fun ToolCallList(
                             record = record,
                             approvalDetail = pendingApproval?.detail.orEmpty(),
                             onApproval = onApproval,
+                        )
+                        categorizeTool(record.name) == ToolCategory.SUBAGENT -> SubagentToolCard(
+                            record = record,
                         )
                         categorizeTool(record.name) == ToolCategory.TERMINAL -> TerminalToolCard(
                             record = record,
@@ -1412,37 +1454,203 @@ fun UnifiedDiffView(diff: String) {
     }
 }
 
-private fun toolIcon(name: String): ImageVector = when (name) {
-    AgentTools.LIST_DIR -> Icons.Default.FolderOpen
-    AgentTools.READ_FILE -> Icons.Default.Description
-    AgentTools.SEARCH_FILES -> Icons.Default.Search
-    AgentTools.FIND_FILES -> Icons.Default.FindInPage
-    AgentTools.CODE_OUTLINE -> Icons.Default.AccountTree
-    AgentTools.WEB_FETCH -> Icons.Default.Language
-    AgentTools.WEB_SEARCH -> Icons.Default.TravelExplore
-    AgentTools.ASK_USER -> Icons.AutoMirrored.Filled.HelpOutline
-    AgentTools.TODO_WRITE -> Icons.Default.Checklist
-    AgentTools.PROJECT_MEMORY -> Icons.Default.MenuBook
-    AgentTools.WORKSPACE_DIFF -> Icons.Default.Difference
-    AgentTools.PREVIEW_WEB -> Icons.Default.Preview
-    AgentTools.WRITE_FILE -> Icons.AutoMirrored.Filled.NoteAdd
-    AgentTools.EDIT_FILE, AgentTools.MULTI_EDIT -> Icons.Default.Edit
-    AgentTools.DELETE_FILE -> Icons.Default.DeleteOutline
-    AgentTools.MOVE_FILE -> Icons.AutoMirrored.Filled.DriveFileMove
-    AgentTools.RUN_SHELL -> Icons.Default.Terminal
-    AgentTools.TERMUX_RUN -> Icons.Default.Build
-    AgentTools.TERMUX_BG_START -> Icons.Default.PlayArrow
-    AgentTools.TERMUX_BG_LOGS -> Icons.AutoMirrored.Filled.ReceiptLong
-    AgentTools.TERMUX_BG_STOP -> Icons.Default.Stop
-    AgentTools.GITHUB_STATUS -> Icons.Default.Hub
-    AgentTools.GITHUB_PULL -> Icons.Default.CloudDownload
-    AgentTools.GITHUB_PUSH -> Icons.Default.CloudUpload
-    AgentTools.GITHUB_CREATE_BRANCH -> Icons.Default.AccountTree
-    AgentTools.GITHUB_CI_STATUS -> Icons.Default.CloudSync
-    AgentTools.GITHUB_CI_LOGS -> Icons.AutoMirrored.Filled.ReceiptLong
-    AgentTools.GITHUB_RUN_WORKFLOW -> Icons.Default.PlayArrow
-    AgentTools.GITHUB_ISSUES -> Icons.Default.BugReport
-    AgentTools.GITHUB_CREATE_PR, AgentTools.GITHUB_PR_DIFF -> Icons.AutoMirrored.Filled.MergeType
-    AgentTools.GITHUB_DOWNLOAD_RELEASE -> Icons.Default.CloudDownload
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PlanApprovalCard(
+    record: AgentToolRecord,
+    plan: PlanData,
+    interactive: Boolean,
+    onRespond: (PlanDecision) -> Unit,
+) {
+    var reviseMode by remember(record.id) { mutableStateOf(false) }
+    var feedback by remember(record.id) { mutableStateOf("") }
+    val statusLabel = when {
+        interactive -> "Onay bekleniyor"
+        record.status == ToolStatus.COMPLETED -> "Onaylandı"
+        record.status == ToolStatus.REJECTED -> "Revize istendi"
+        else -> "Plan"
+    }
+    val borderColor = if (interactive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(if (interactive) 1.5.dp else 1.dp, borderColor),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.FactCheck, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(plan.title.ifBlank { "Uygulama Planı" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            if (plan.summary.isNotBlank()) {
+                Text(plan.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (plan.files.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    plan.files.take(10).forEach { file ->
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                        ) {
+                            Text(
+                                file,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            if (plan.steps.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    plan.steps.forEachIndexed { idx, stepText ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(20.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text("${idx + 1}", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                }
+                            }
+                            Text(stepText, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+            if (interactive) {
+                if (reviseMode) {
+                    OutlinedTextField(
+                        value = feedback,
+                        onValueChange = { feedback = it },
+                        label = { Text("Revizyon notunuz") },
+                        placeholder = { Text("Örn. Önce testleri ekle, şu dosyaya dokunma…") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onRespond(PlanDecision(approved = false, feedback = feedback.trim())) },
+                        ) { Text("Revizyon gönder") }
+                        TextButton(onClick = { reviseMode = false }) { Text("Geri") }
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onRespond(PlanDecision(approved = true)) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Planı Onayla ve Uygula")
+                        }
+                        OutlinedButton(onClick = { reviseMode = true }) {
+                            Text("Revize İste")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubagentToolCard(record: AgentToolRecord) {
+    var expanded by remember(record.id) { mutableStateOf(record.status == ToolStatus.ERROR) }
+    val running = record.status == ToolStatus.RUNNING
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = record.output.isNotBlank()) { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (running) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.tertiary)
+                } else {
+                    Icon(Icons.Default.SmartToy, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "Alt Ajan · ${record.summary}",
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!running && record.durationMs > 0) {
+                        Text(
+                            if (record.status == ToolStatus.COMPLETED) "Rapor hazır · ${formatDuration(record.durationMs)}" else "Hata · ${formatDuration(record.durationMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (record.status == ToolStatus.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (record.output.isNotBlank()) {
+                    Icon(
+                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            AnimatedVisibility(visible = expanded && record.output.isNotBlank(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                CodeOutputBox(record.output, isError = record.status == ToolStatus.ERROR)
+            }
+        }
+    }
+}
+
+private fun toolIcon(name: String): ImageVector = when {
+    name == AgentTools.LIST_DIR -> Icons.Default.FolderOpen
+    name == AgentTools.READ_FILE -> Icons.Default.Description
+    name == AgentTools.SEARCH_FILES -> Icons.Default.Search
+    name == AgentTools.FIND_FILES -> Icons.Default.FindInPage
+    name == AgentTools.CODE_OUTLINE -> Icons.Default.AccountTree
+    name == AgentTools.WEB_FETCH -> Icons.Default.Language
+    name == AgentTools.WEB_SEARCH -> Icons.Default.TravelExplore
+    name == AgentTools.ASK_USER -> Icons.AutoMirrored.Filled.HelpOutline
+    name == AgentTools.TODO_WRITE -> Icons.Default.Checklist
+    name == AgentTools.PROJECT_MEMORY -> Icons.Default.MenuBook
+    name == AgentTools.WORKSPACE_DIFF -> Icons.Default.Difference
+    name == AgentTools.PREVIEW_WEB -> Icons.Default.Preview
+    name == AgentTools.LIST_SKILLS || name == AgentTools.LOAD_SKILL || name == AgentTools.FIND_SKILLS || name == AgentTools.INSTALL_SKILL -> Icons.Default.School
+    name == AgentTools.SUBMIT_PLAN -> Icons.Default.FactCheck
+    name == AgentTools.RUN_SUBAGENT -> Icons.Default.SmartToy
+    name == AgentTools.VERIFY_PROJECT -> Icons.Default.Verified
+    name == AgentTools.WRITE_FILE -> Icons.AutoMirrored.Filled.NoteAdd
+    name == AgentTools.EDIT_FILE || name == AgentTools.MULTI_EDIT -> Icons.Default.Edit
+    name == AgentTools.DELETE_FILE -> Icons.Default.DeleteOutline
+    name == AgentTools.MOVE_FILE -> Icons.AutoMirrored.Filled.DriveFileMove
+    name == AgentTools.RUN_SHELL -> Icons.Default.Terminal
+    name == AgentTools.TERMUX_RUN -> Icons.Default.Build
+    name == AgentTools.TERMUX_BG_START -> Icons.Default.PlayArrow
+    name == AgentTools.TERMUX_BG_LOGS -> Icons.AutoMirrored.Filled.ReceiptLong
+    name == AgentTools.TERMUX_BG_STOP -> Icons.Default.Stop
+    name == AgentTools.GITHUB_STATUS -> Icons.Default.Hub
+    name == AgentTools.GITHUB_PULL -> Icons.Default.CloudDownload
+    name == AgentTools.GITHUB_PUSH -> Icons.Default.CloudUpload
+    name == AgentTools.GITHUB_CREATE_BRANCH -> Icons.Default.AccountTree
+    name == AgentTools.GITHUB_CI_STATUS -> Icons.Default.CloudSync
+    name == AgentTools.GITHUB_CI_LOGS -> Icons.AutoMirrored.Filled.ReceiptLong
+    name == AgentTools.GITHUB_RUN_WORKFLOW -> Icons.Default.PlayArrow
+    name == AgentTools.GITHUB_ISSUES -> Icons.Default.BugReport
+    name == AgentTools.GITHUB_CREATE_PR || name == AgentTools.GITHUB_PR_DIFF -> Icons.AutoMirrored.Filled.MergeType
+    name == AgentTools.GITHUB_DOWNLOAD_RELEASE -> Icons.Default.CloudDownload
+    name.startsWith("mcp__") -> Icons.Default.Extension
     else -> Icons.Default.Description
 }

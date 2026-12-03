@@ -14,6 +14,8 @@ import com.kutu.chat.data.github.GitHubSyncManager
 import com.kutu.chat.data.workspace.CheckpointStore
 import com.kutu.chat.data.workspace.WorkspaceManager
 import com.kutu.chat.domain.ChatEngine
+import com.kutu.chat.domain.agent.McpClient
+import com.kutu.chat.domain.agent.SkillManager
 import com.kutu.chat.domain.agent.TermuxBridge
 import android.content.Intent
 import androidx.core.content.ContextCompat
@@ -37,7 +39,9 @@ class AppContainer(val app: Application) {
     val checkpoints = CheckpointStore(app)
     val github = GitHubSyncManager(app)
     val termux = TermuxBridge(autoStarter = TermuxBridge.androidAutoStarter(app))
-    val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux)
+    val skills = SkillManager(app)
+    val mcp = McpClient()
+    val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux, skills, mcp)
     val backup = BackupManager(db, attachments)
     val speaker by lazy { Speaker(app, settings, scope, AiSpeech(RivaTtsService(), settings)) }
 

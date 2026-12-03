@@ -20,12 +20,16 @@ import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import com.kutu.chat.domain.Providers
+import com.kutu.chat.domain.agent.McpClient
+import com.kutu.chat.domain.agent.McpServerConfig
 import com.kutu.chat.domain.agent.TermuxBridge
 import com.kutu.chat.ui.components.ConfirmDialog
 import com.kutu.chat.ui.components.ProviderDot
@@ -224,6 +228,31 @@ fun SettingsScreen(
                         28,
                     ) { v -> vm.update { it.copy(agentMaxSteps = ((v / 10f).roundToInt() * 10).coerceIn(10, 300)) } }
                 }
+                ToggleRow("Otomatik Repo Haritası (proje dosya & sembol indeksi)", settings.repoMapEnabled) { v ->
+                    vm.update { it.copy(repoMapEnabled = v) }
+                }
+                ToggleRow("Otomatik Doğrulama & Düzeltme (Auto-Verify)", settings.autoVerifyEnabled) { v ->
+                    vm.update { it.copy(autoVerifyEnabled = v) }
+                }
+                if (settings.autoVerifyEnabled) {
+                    var verifyCmdInput by remember(settings.autoVerifyCommand) { mutableStateOf(settings.autoVerifyCommand) }
+                    OutlinedTextField(
+                        value = verifyCmdInput,
+                        onValueChange = {
+                            verifyCmdInput = it
+                            vm.update { s -> s.copy(autoVerifyCommand = it.trim()) }
+                        },
+                        label = { Text("Doğrulama komutu (opsiyonel)") },
+                        placeholder = { Text("Boşsa otomatik algılanır: Gradle / npm / pytest / cargo / go") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "Ajan kod dosyalarını düzenledikten sonra derleme/test komutu otomatik çalışır; hata çıkarsa ajan kendini düzeltir (en fazla 2 tur).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 val allFilesGranted = remember(settings) {
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                         runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
@@ -246,6 +275,124 @@ fun SettingsScreen(
                             )
                         }
                     }) { Text("Tüm Dosyalara Erişim iznini aç") }
+                }
+            }
+            SettingsCard("MCP Sunucuları (Harici Araçlar)", Icons.Default.Extension) {
+                val servers = remember(settings.mcpServersJson) { McpClient.parseConfigs(settings.mcpServersJson) }
+                var showAddMcp by remember { mutableStateOf(false) }
+
+                Text(
+                    "Model Context Protocol (HTTP/SSE) sunucularını ekleyerek kodlama ajanına güncel dokümanlar (Context7), veritabanı veya özel API araçları kazandırabilirsiniz.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (servers.isEmpty()) {
+                    Text(
+                        "Henüz MCP sunucusu eklenmedi.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    servers.forEach { srv ->
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(srv.name, style = MaterialTheme.typography.labelLarge)
+                                        Text(srv.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    }
+                                    Switch(
+                                        checked = srv.enabled,
+                                        onCheckedChange = { on ->
+                                            vm.saveMcpServers(servers.map { if (it.id == srv.id) it.copy(enabled = on) else it })
+                                        },
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedButton(
+                                        enabled = vm.mcpTestingId == null,
+                                        onClick = { vm.testMcpServer(srv) },
+                                    ) { Text(if (vm.mcpTestingId == srv.id) "Sınanıyor…" else "Araçları sına") }
+                                    IconButton(onClick = { vm.saveMcpServers(servers.filterNot { it.id == srv.id }) }) {
+                                        Icon(Icons.Default.Delete, contentDescription = "Sil", tint = MaterialTheme.colorScheme.error)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(onClick = { showAddMcp = true }) { Text("MCP sunucusu ekle") }
+                    val hasContext7 = servers.any { it.url.contains("context7", ignoreCase = true) }
+                    if (!hasContext7) {
+                        TextButton(onClick = {
+                            vm.saveMcpServers(servers + McpClient.PRESETS.first())
+                        }) { Text("+ Context7 Doküman MCP") }
+                    }
+                }
+                vm.mcpStatus?.let { st ->
+                    Text(
+                        st,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (st.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
+                if (showAddMcp) {
+                    var nameInput by remember { mutableStateOf("") }
+                    var urlInput by remember { mutableStateOf("") }
+                    var keyInput by remember { mutableStateOf("") }
+                    androidx.compose.material3.AlertDialog(
+                        onDismissRequest = { showAddMcp = false },
+                        title = { Text("MCP Sunucusu Ekle") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = nameInput,
+                                    onValueChange = { nameInput = it },
+                                    label = { Text("Sunucu adı") },
+                                    placeholder = { Text("örn. Context7 veya Figma") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = urlInput,
+                                    onValueChange = { urlInput = it },
+                                    label = { Text("MCP HTTP/SSE adresi") },
+                                    placeholder = { Text("https://mcp.context7.com/mcp") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                OutlinedTextField(
+                                    value = keyInput,
+                                    onValueChange = { keyInput = it },
+                                    label = { Text("API Anahtarı / Bearer Token (opsiyonel)") },
+                                    singleLine = true,
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                enabled = nameInput.isNotBlank() && (urlInput.trim().startsWith("http://") || urlInput.trim().startsWith("https://")),
+                                onClick = {
+                                    val cfg = McpServerConfig(
+                                        id = java.util.UUID.randomUUID().toString().take(8),
+                                        name = nameInput.trim(),
+                                        url = urlInput.trim(),
+                                        apiKey = keyInput.trim(),
+                                        enabled = true,
+                                    )
+                                    vm.saveMcpServers(servers + cfg)
+                                    showAddMcp = false
+                                },
+                            ) { Text("Ekle") }
+                        },
+                        dismissButton = { TextButton(onClick = { showAddMcp = false }) { Text("İptal") } },
+                    )
                 }
             }
             SettingsCard("GitHub Bağlantısı", Icons.Default.Hub) {

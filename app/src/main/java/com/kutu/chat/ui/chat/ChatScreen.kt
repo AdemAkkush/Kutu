@@ -118,9 +118,11 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Translate
@@ -173,6 +175,7 @@ fun ChatScreen(
     onOpenMemory: () -> Unit,
     onOpenPersonas: () -> Unit,
     onOpenWorkspaceExplorer: () -> Unit = {},
+    onOpenSkills: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -185,6 +188,7 @@ fun ChatScreen(
     val activeRef by vm.activeRef.collectAsStateWithLifecycle()
     val activeWorkspace by vm.activeWorkspace.collectAsStateWithLifecycle()
     val activeAutoApprove by vm.activeAutoApprove.collectAsStateWithLifecycle()
+    val activePlanMode by vm.activePlanMode.collectAsStateWithLifecycle()
     val ready by vm.ready.collectAsStateWithLifecycle()
     val personas by vm.personas.collectAsStateWithLifecycle()
     val templates by vm.templates.collectAsStateWithLifecycle()
@@ -192,6 +196,10 @@ fun ChatScreen(
     val speaking by vm.speaking.collectAsStateWithLifecycle()
     val speakerError by vm.speakerError.collectAsStateWithLifecycle()
     val speakerPreparing by vm.speakerPreparing.collectAsStateWithLifecycle()
+
+    LaunchedEffect(activeWorkspace?.uri, vm.workspaceRefreshTick) {
+        vm.refreshWorkspaceFiles()
+    }
 
     // Resim eklenmişken seçili model görsel anlamıyorsa, aynı sağlayıcıdaki en iyi görsel modeli öner.
     val hasPendingImage = vm.pending.any { it.type == ATT_IMAGE }
@@ -270,7 +278,13 @@ fun ChatScreen(
 
     // Yanıt arka planda sürerken bildirim gösterilebilmesi için (Android 13+) ilk gönderimde bir kez izin istenir.
     // Reddedilse bile üretim ön plan servisiyle sürer; yalnızca bildirim görünmez.
-    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { vm.send() }
+    val runSend: () -> Unit = {
+        vm.sendWithCommands(
+            onFeedback = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+            onOpenSkills = onOpenSkills,
+        )
+    }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { runSend() }
     val sendMessage: () -> Unit = {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val needs = android.os.Build.VERSION.SDK_INT >= 33 && !vm.notificationsAsked() &&
@@ -280,7 +294,7 @@ fun ChatScreen(
             vm.markNotificationsAsked()
             notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            vm.send()
+            runSend()
         }
     }
 
@@ -426,6 +440,7 @@ fun ChatScreen(
                                     }
                                     DropdownMenuItem(text = { Text("Sohbeti sil") }, onClick = { showMenu = false; showDelete = true })
                                 }
+                                DropdownMenuItem(text = { Text("Beceriler (Skills)") }, onClick = { showMenu = false; onOpenSkills() })
                                 DropdownMenuItem(text = { Text("Kişiler ve şablonlar") }, onClick = { showMenu = false; onOpenPersonas() })
                                 DropdownMenuItem(text = { Text("Hafıza") }, onClick = { showMenu = false; onOpenMemory() })
                                 DropdownMenuItem(text = { Text("Ayarlar") }, onClick = { showMenu = false; onOpenSettings() })
@@ -451,10 +466,13 @@ fun ChatScreen(
                     githubBranch = ghLink?.branch,
                     termuxEnabled = settings.termuxEnabled,
                     autoApprove = activeAutoApprove,
+                    planMode = activePlanMode,
                     onOpenExplorer = onOpenWorkspaceExplorer,
+                    onOpenSkills = onOpenSkills,
                     onOpenGitHub = { showGitHubSync = true },
                     onOpenTermuxSettings = onOpenSettings,
                     onToggleAutoApprove = vm::toggleAutoApprove,
+                    onTogglePlanMode = vm::togglePlanMode,
                     onChangeWorkspace = { showWorkspacePicker = true },
                 )
             }
@@ -493,6 +511,11 @@ fun ChatScreen(
                     )
                 }
             }
+            SlashAndMentionSuggestions(
+                input = vm.input,
+                workspaceFiles = if (activeWorkspace != null) vm.workspaceFiles else emptyList(),
+                onApply = { vm.input = it },
+            )
             InputBar(
                 vm = vm,
                 templates = templates.map { it.title to it.text },
@@ -657,10 +680,13 @@ private fun WorkspaceStrip(
     githubBranch: String?,
     termuxEnabled: Boolean,
     autoApprove: Boolean,
+    planMode: Boolean,
     onOpenExplorer: () -> Unit,
+    onOpenSkills: () -> Unit,
     onOpenGitHub: () -> Unit,
     onOpenTermuxSettings: () -> Unit,
     onToggleAutoApprove: () -> Unit,
+    onTogglePlanMode: () -> Unit,
     onChangeWorkspace: () -> Unit,
 ) {
     Surface(
@@ -720,6 +746,30 @@ private fun WorkspaceStrip(
             ) {
                 Surface(
                     shape = CircleShape,
+                    color = if (planMode) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.clip(CircleShape).clickable(onClick = onTogglePlanMode),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.FactCheck,
+                            contentDescription = "Plan modu",
+                            modifier = Modifier.size(13.dp),
+                            tint = if (planMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            if (planMode) "Plan modu açık" else "Plan modu",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (planMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
                     color = if (autoApprove) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
                     modifier = Modifier.clip(CircleShape).clickable(onClick = onToggleAutoApprove),
                 ) {
@@ -738,6 +788,30 @@ private fun WorkspaceStrip(
                             if (autoApprove) "Otonom mod" else "Onaylı mod",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (autoApprove) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenSkills),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.School,
+                            contentDescription = "Beceriler",
+                            modifier = Modifier.size(13.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            "Skills",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                         )
                     }
@@ -926,6 +1000,7 @@ private fun MessageList(
                             onContinue = vm::continueMessage,
                             onApproval = vm::respondApproval,
                             onAnswerQuestion = vm::answerQuestion,
+                            onRespondPlan = vm::respondPlan,
                             onUndoTool = { toolId -> vm.undoToolChange(m.id, toolId, onUndoFeedback) },
                             onPruneAfter = if (!isLast) { { onPruneAfterMessage(m.id) } } else null,
                         )
@@ -1191,4 +1266,113 @@ private fun RoundAction(icon: ImageVector, description: String, container: Color
         modifier = Modifier.size(44.dp).clip(CircleShape).background(container).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, contentDescription = description, tint = content) }
+}
+
+private data class SlashCmd(val cmd: String, val desc: String, val insertTrailingSpace: Boolean = true)
+
+private val SLASH_COMMANDS = listOf(
+    SlashCmd("/plan", "Plan Modu: önce tasarla, onayla, sonra uygula", true),
+    SlashCmd("/review", "Alt ajanla kod & güvenlik incelemesi yap", true),
+    SlashCmd("/skill", "Projeye uygun SKILL.md becerilerini bul ve ekle", true),
+    SlashCmd("/test", "Projeyi doğrula (derleme / test çalıştır)", true),
+    SlashCmd("/compact", "Eski mesajları şimdi özetleyip bağlamı sıkıştır", false),
+    SlashCmd("/clear", "Mevcut sohbetteki mesajları temizle", false),
+)
+
+@Composable
+private fun SlashAndMentionSuggestions(
+    input: String,
+    workspaceFiles: List<String>,
+    onApply: (String) -> Unit,
+) {
+    val trimmed = input.trimStart()
+    // 1. `/komut` önerileri
+    if (trimmed.startsWith("/") && !trimmed.contains(' ') && !trimmed.contains('\n')) {
+        val matches = remember(trimmed) {
+            SLASH_COMMANDS.filter { it.cmd.startsWith(trimmed, ignoreCase = true) }
+        }
+        if (matches.isEmpty()) return
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        ) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                matches.forEach { sc ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onApply(sc.cmd + if (sc.insertTrailingSpace) " " else "") }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            sc.cmd,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            sc.desc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // 2. `@dosya` önerileri (bağlı çalışma alanı varken)
+    if (workspaceFiles.isEmpty()) return
+    val lastAt = input.lastIndexOf('@')
+    if (lastAt < 0) return
+    if (lastAt > 0 && !input[lastAt - 1].isWhitespace()) return
+    val token = input.substring(lastAt + 1)
+    if (token.contains(' ') || token.contains('\n')) return
+
+    val fileMatches = remember(token, workspaceFiles) {
+        if (token.isBlank()) workspaceFiles.take(6)
+        else workspaceFiles.filter { it.contains(token, ignoreCase = true) }
+            .sortedBy { !it.substringAfterLast('/').startsWith(token, ignoreCase = true) }
+            .take(6)
+    }
+    if (fileMatches.isEmpty()) return
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+            fileMatches.forEach { path ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val prefix = input.substring(0, lastAt)
+                            onApply("$prefix@$path ")
+                        }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Default.Description, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        path,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
 }

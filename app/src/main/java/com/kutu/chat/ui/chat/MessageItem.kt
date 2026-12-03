@@ -100,6 +100,7 @@ import com.kutu.chat.domain.agent.AgentToolEvents
 import com.kutu.chat.domain.agent.AgentToolRecord
 import com.kutu.chat.domain.agent.AgentTools
 import com.kutu.chat.domain.agent.ApprovalDecision
+import com.kutu.chat.domain.agent.PlanDecision
 import com.kutu.chat.domain.agent.ToolStatus
 import com.kutu.chat.domain.splitThinking
 import com.kutu.chat.ui.agent.ToolCallList
@@ -197,6 +198,7 @@ fun AssistantMessage(
     onContinue: () -> Unit,
     onApproval: (ApprovalDecision) -> Unit = {},
     onAnswerQuestion: (String) -> Unit = {},
+    onRespondPlan: (PlanDecision) -> Unit = {},
     onUndoTool: (String) -> Unit = {},
     onPruneAfter: (() -> Unit)? = null,
 ) {
@@ -210,6 +212,7 @@ fun AssistantMessage(
     val toolEvents = if (streaming) generation!!.toolEvents else remember(message.toolEvents) { AgentToolEvents.parse(message.toolEvents) }
     val pendingApproval = if (streaming) generation!!.pendingApproval else null
     val pendingQuestion = if (streaming) generation!!.pendingQuestion else null
+    val pendingPlan = if (streaming) generation!!.pendingPlan else null
     val split = remember(rawText, reasoning) { splitThinking(rawText, reasoning) }
     val waiting = streaming && split.answer.isBlank() && split.thinking.isBlank() && toolEvents.isEmpty() && generation!!.notice.isBlank()
     val ref = remember(message.model) { ModelRef.parse(message.model) }
@@ -274,7 +277,7 @@ fun AssistantMessage(
                     maxSteps = generation.agentMaxSteps,
                     notice = notice,
                     toolEvents = toolEvents,
-                    awaitingApproval = pendingApproval != null,
+                    awaitingApproval = pendingApproval != null || pendingPlan != null,
                     awaitingAnswer = pendingQuestion != null,
                     hasAnswer = split.answer.isNotBlank(),
                 )
@@ -292,9 +295,11 @@ fun AssistantMessage(
                 events = toolEvents,
                 pendingApproval = pendingApproval,
                 pendingQuestion = pendingQuestion,
+                pendingPlan = pendingPlan,
                 canUndo = canEdit && !streaming,
                 onApproval = onApproval,
                 onAnswerQuestion = onAnswerQuestion,
+                onRespondPlan = onRespondPlan,
                 onUndo = onUndoTool,
             )
         }
