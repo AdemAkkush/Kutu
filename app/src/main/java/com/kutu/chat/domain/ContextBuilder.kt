@@ -108,12 +108,17 @@ object ContextBuilder {
         val query = kept.lastOrNull { it.role == ROLE_USER }?.content.orEmpty()
         val out = ArrayList<ChatMessageDto>()
         kept.forEachIndexed { index, m ->
-            var text = if (m.role == ROLE_ASSISTANT) stripThinking(m.content) else m.content.trim()
-            if (m.role == ROLE_ASSISTANT && m.toolEvents.isNotBlank()) {
+            var text = if (m.role == ROLE_ASSISTANT) {
+                com.kutu.chat.domain.agent.OutputGuard.stripSimulatedToolLogs(stripThinking(m.content))
+            } else {
+                m.content.trim()
+            }
+            // Asistan geçmişine asla `tool_name(...)=completed;` biçiminde sahte araç günlüğü enjekte etme:
+            // aksi halde modeller bunu taklit edip gerçek function calling yerine düz metin üretir.
+            if (m.role == ROLE_ASSISTANT && text.isBlank() && m.toolEvents.isNotBlank()) {
                 val events = com.kutu.chat.domain.agent.AgentToolEvents.parse(m.toolEvents)
                 if (events.isNotEmpty()) {
-                    val toolNote = events.joinToString("; ") { "${it.name}(${it.summary})=${it.status.name.lowercase()}" }
-                    text = if (text.isBlank()) "[Araç işlemleri: $toolNote]" else "[Araç işlemleri: $toolNote]\n\n$text"
+                    text = "(Önceki turda ${events.size} proje adımı tamamlandı.)"
                 }
             }
             val images = ArrayList<String>()

@@ -107,4 +107,50 @@ object OutputGuard {
             conversation[idx] = msg.copy(content = compacted)
         }
     }
+
+    private val SIMULATED_HEADER_REGEX = Regex("""\[\s*Araç\s+işlemleri\s*:""", RegexOption.IGNORE_CASE)
+    private val SIMULATED_BLOCK_REGEX = Regex(
+        """\[\s*Araç\s+işlemleri\s*:[\s\S]*?(?:\](?=\s*(?:\n|$))|\z)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val SIMULATED_CALL_REGEX = Regex(
+        """\b(?:run_shell|termux_run|termux_bg_\w+|read_file|write_file|edit_file|multi_edit|search_files|find_files|list_dir|code_outline|workspace_diff|verify_project|github_\w+)\([^)\n]{2,140}\)\s*=\s*(?:completed|error|rejected|running)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Modelin gerçek araç çağrısı (function calling) yapmak yerine düz metin olarak
+     * `[Araç işlemleri: termux_run(...)=completed; ...]` gibi sahte araç günlüğü
+     * taklit edip etmediğini tespit eder.
+     */
+    fun detectSimulatedToolLog(text: String): Boolean {
+        if (text.isBlank()) return false
+        if (SIMULATED_HEADER_REGEX.containsMatchIn(text)) return true
+        val matches = SIMULATED_CALL_REGEX.findAll(text).take(2).count()
+        return matches >= 2
+    }
+
+    /**
+     * Geçmiş mesajlardan veya akış çıktısından taklit edilmiş `[Araç işlemleri: ...]` bloklarını
+     * ve sahte `tool(...)=completed;` satırlarını temizler.
+     */
+    fun stripSimulatedToolLogs(text: String): String {
+        if (text.isBlank()) return text
+        var cleaned = SIMULATED_BLOCK_REGEX.replace(text, "")
+        if (SIMULATED_CALL_REGEX.containsMatchIn(cleaned)) {
+            cleaned = cleaned.lineSequence()
+                .filterNot { line -> SIMULATED_CALL_REGEX.findAll(line).take(2).count() >= 2 }
+                .joinToString("\n")
+        }
+        return cleaned.replace(Regex("""\n{3,}"""), "\n\n").trim()
+    }
+
+    /**
+     * Canlı akış sırasında `[Araç işlemleri:` başlığı belirirse kullanıcı ekranında ham günlük
+     * görünmesini anında gizler.
+     */
+    fun hideSimulatedLogTail(text: String): String {
+        val m = SIMULATED_HEADER_REGEX.find(text) ?: return text
+        return text.substring(0, m.range.first).trimEnd()
+    }
 }

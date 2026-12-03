@@ -1992,6 +1992,7 @@ object AgentSystemPrompt {
         append("7. **Web, MCP & live preview**: Use `web_search` + `web_fetch` (or connected `mcp__*` tools) for up-to-date docs; use `preview_web` to display HTML/CSS/JS or `http://127.0.0.1:<port>`.\n")
         append("8. **Ask cleanly & remember**: Call `ask_user` for ambiguous choices; save durable build/architecture conventions via `project_memory` (`KUTU.md`).\n")
         append("9. If the user rejects an action, accept it politely and propose an alternative.\n")
+        append("10. **Real tool calls only**: NEVER write simulated tool logs (such as `[Araç işlemleri: ...]` or `termux_run(...)=completed;`) as plain text. Always invoke tools via real function calling and wait for the real output.\n")
         if (promptFallbackMode) {
             append("\n### Fallback Tool Call Syntax\n")
             append("Emit tool calls using:\n")

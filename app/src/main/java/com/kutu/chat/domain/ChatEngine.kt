@@ -817,6 +817,8 @@ class ChatEngine(
             )
             // Kodlama ajanı araç çağrılarında düşük sıcaklık kullanmak JSON ve örnekleme çökmesini (anlamsız metni) önler.
             val agentTemperature = settings.temperature.coerceAtMost(0.3f)
+            var simulatedToolRetries = 0
+            class SimulatedToolLogException : RuntimeException()
 
             for (step in 1..maxSteps) {
                 currentStep = step
@@ -835,6 +837,7 @@ class ChatEngine(
                 val callAccumulators = LinkedHashMap<Int, ToolCallAccumulator>()
 
                 var attempt = 0
+                var retryAfterSimulatedLog = false
                 while (true) {
                     try {
                         stepTextBuf = StringBuilder()
@@ -864,13 +867,19 @@ class ChatEngine(
                                     if (!delta.function?.arguments.isNullOrEmpty()) acc.arguments.append(delta.function!!.arguments)
                                 }
                                 val rawLive = stepTextBuf.toString()
+                                if (event.content.isNotEmpty() && callAccumulators.isEmpty() &&
+                                    com.kutu.chat.domain.agent.OutputGuard.detectSimulatedToolLog(rawLive)
+                                ) {
+                                    throw SimulatedToolLogException()
+                                }
                                 if (event.content.isNotEmpty() && rawLive.length >= 160) {
                                     com.kutu.chat.domain.agent.OutputGuard.detectDegeneration(rawLive)?.let { reason ->
                                         throw ApiException(reason, retriable = false)
                                     }
                                 }
                                 val tagStart = rawLive.indexOf("<tool_call>", ignoreCase = true)
-                                liveStepText = if (tagStart >= 0) rawLive.substring(0, tagStart).trimEnd() else rawLive
+                                val trimmedLive = if (tagStart >= 0) rawLive.substring(0, tagStart).trimEnd() else rawLive
+                                liveStepText = com.kutu.chat.domain.agent.OutputGuard.hideSimulatedLogTail(trimmedLive)
                                 liveStepReasoning = stepReasonBuf.toString()
                                 notice = when {
                                     callAccumulators.isNotEmpty() -> {
@@ -898,6 +907,30 @@ class ChatEngine(
                             }
                         }
                         break
+                    } catch (_: SimulatedToolLogException) {
+                        simulatedToolRetries++
+                        liveStepText = ""
+                        if (simulatedToolRetries <= 2) {
+                            val correction = "SYSTEM CORRECTION: You printed a fake plain-text tool log (`[Araç işlemleri: ...]` / `termux_run(...)=completed`). " +
+                                "NO command was actually executed! Do NOT narrate or simulate tool calls as plain text. " +
+                                "Invoke the real tool call via structured function calling now."
+                            val last = conversation.lastOrNull()
+                            if (last != null && last.role == "user") {
+                                conversation[conversation.lastIndex] = last.copy(content = last.content + "\n\n" + correction)
+                            } else {
+                                conversation.add(ChatMessageDto(role = "user", content = correction))
+                            }
+                            notice = "Model metin içinde sahte araç günlüğü üretti; gerçek araç çağrısı isteniyor ($simulatedToolRetries/2)…"
+                            publish()
+                            retryAfterSimulatedLog = true
+                            break
+                        } else {
+                            throw ApiException(
+                                "Model gerçek araç çağrısı yapmak yerine düz metin olarak sahte araç günlüğü üretti ve durduruldu. " +
+                                    "Lütfen tekrar deneyin veya araç kullanımında daha kararlı bir model seçin.",
+                                retriable = false,
+                            )
+                        }
                     } catch (e: ApiException) {
                         val msg = e.message.orEmpty().lowercase()
                         if (e.code == 400 && !completionTokens && "max_tokens" in msg && "max_completion_tokens" in msg) {
@@ -921,6 +954,7 @@ class ChatEngine(
                         delay(wait)
                     }
                 }
+                if (retryAfterSimulatedLog) continue
 
                 val rawStepText = stepTextBuf.toString()
                 val rawStepReason = stepReasonBuf.toString()
@@ -937,11 +971,11 @@ class ChatEngine(
                 val visibleStepText: String
                 if (nativeCalls.isNotEmpty()) {
                     calls = nativeCalls
-                    visibleStepText = rawStepText.trim()
+                    visibleStepText = com.kutu.chat.domain.agent.OutputGuard.stripSimulatedToolLogs(rawStepText.trim())
                 } else {
                     val parsed = PromptToolProtocol.parse(rawStepText, step)
                     calls = parsed.calls
-                    visibleStepText = parsed.cleanedText
+                    visibleStepText = com.kutu.chat.domain.agent.OutputGuard.stripSimulatedToolLogs(parsed.cleanedText)
                 }
 
                 if (visibleStepText.isNotBlank()) {
