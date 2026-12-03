@@ -616,9 +616,6 @@ fun SettingsScreen(
             }
             SettingsCard("Kablosuz ADB (Cihazda Kur & Test Et)", Icons.Default.Adb) {
                 var adbTargetInput by remember(settings.adbTarget) { mutableStateOf(settings.adbTarget) }
-                var pairingHostPort by remember { mutableStateOf("") }
-                var pairingCode by remember { mutableStateOf("") }
-                var showPairingSection by remember { mutableStateOf(false) }
 
                 Text(
                     "Termux android-tools ve otomatik mDNS port bulma ile bilgisayar olmadan telefona doğrudan APK kurun, " +
@@ -685,12 +682,12 @@ fun SettingsScreen(
                         Text("Geliştirici Seçenekleri")
                     }
                     OutlinedButton(
-                        onClick = { showPairingSection = !showPairingSection },
+                        onClick = { vm.adbShowPairing = !vm.adbShowPairing },
                     ) {
-                        Text(if (showPairingSection) "Eşleştirmeyi gizle" else "İlk eşleştirme")
+                        Text(if (vm.adbShowPairing) "Eşleştirmeyi gizle" else "İlk eşleştirme")
                     }
                 }
-                if (showPairingSection) {
+                if (vm.adbShowPairing) {
                     HorizontalDivider()
                     Text(
                         "Android 11+ ilk eşleştirme (tek seferlik): Geliştirici Seçenekleri → Kablosuz Hata Ayıklama → " +
@@ -703,15 +700,15 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedTextField(
-                            value = pairingHostPort,
-                            onValueChange = { pairingHostPort = it },
+                            value = vm.adbPairingHostPort,
+                            onValueChange = { vm.adbPairingHostPort = it },
                             label = { Text("Eşleştirme portu") },
                             placeholder = { Text("127.0.0.1:37421") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
                         OutlinedButton(
-                            onClick = { vm.scanAdbPairingPorts { found -> pairingHostPort = found } },
+                            onClick = { vm.scanAdbPairingPorts() },
                             enabled = !vm.adbBusy,
                             modifier = Modifier.padding(top = 6.dp),
                         ) {
@@ -723,16 +720,16 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedTextField(
-                            value = pairingCode,
-                            onValueChange = { pairingCode = it.filter { ch -> ch.isDigit() }.take(8) },
+                            value = vm.adbPairingCode,
+                            onValueChange = { vm.adbPairingCode = it.filter { ch -> ch.isDigit() }.take(8) },
                             label = { Text("6 haneli kod") },
                             placeholder = { Text("123456") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
                         Button(
-                            onClick = { vm.pairAdb(pairingHostPort, pairingCode) },
-                            enabled = !vm.adbBusy && settings.termuxEnabled && pairingHostPort.isNotBlank() && pairingCode.length >= 4,
+                            onClick = { vm.pairAdb(vm.adbPairingHostPort, vm.adbPairingCode) },
+                            enabled = !vm.adbBusy && settings.termuxEnabled && vm.adbPairingHostPort.isNotBlank() && vm.adbPairingCode.length >= 4,
                             modifier = Modifier.padding(top = 6.dp),
                         ) {
                             Text("Eşleştir")

@@ -798,6 +798,9 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     var adbStatus by mutableStateOf<String?>(null)
     var adbDiscoveredConnect by mutableStateOf<List<com.kutu.chat.domain.agent.AdbEndpoint>>(emptyList())
     var adbDiscoveredPairing by mutableStateOf<List<com.kutu.chat.domain.agent.AdbEndpoint>>(emptyList())
+    var adbPairingHostPort by mutableStateOf("")
+    var adbPairingCode by mutableStateOf("")
+    var adbShowPairing by mutableStateOf(false)
 
     fun autoConnectAdb() {
         if (adbBusy) return
@@ -824,7 +827,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
-    fun scanAdbPairingPorts(onFound: (String) -> Unit) {
+    fun scanAdbPairingPorts() {
         if (adbBusy) return
         adbBusy = true
         adbStatus = "Eşleştirme portu (mDNS) taranıyor…"
@@ -834,7 +837,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
                     adbDiscoveredPairing = list
                     val first = list.firstOrNull()
                     if (first != null) {
-                        onFound("127.0.0.1:${first.port}")
+                        adbPairingHostPort = "127.0.0.1:${first.port}"
                         adbStatus = "Eşleştirme portu bulundu: 127.0.0.1:${first.port}. 6 haneli kodu girip Eşleştir'e basın."
                     } else {
                         adbStatus = "Eşleştirme portu bulunamadı. Kablosuz Hata Ayıklama → 'Eşleştirme kodu ile cihaz eşle' ekranını bölünmüş ekranda açın."

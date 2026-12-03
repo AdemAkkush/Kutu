@@ -12,7 +12,6 @@ import android.provider.Settings
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.concurrent.Executors
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -523,11 +522,16 @@ class AdbBridge(
             }
         }.getOrNull()
 
-        val found = java.util.Collections.synchronizedList(ArrayList<AdbEndpoint>())
+        val found = java.util.concurrent.CopyOnWriteArrayList<AdbEndpoint>()
         val seenKeys = java.util.Collections.synchronizedSet(HashSet<String>())
         val firstHit = CompletableDeferred<Unit>()
-        val activeCallbacks = java.util.Collections.synchronizedList(ArrayList<Any>())
-        val executor = Executors.newSingleThreadExecutor()
+        val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val activeCallbacks = java.util.concurrent.CopyOnWriteArrayList<Any>()
+        // NsdManager geri çağrıları kendi arka plan iş parçacığından gelir; kapatılan bir ExecutorService
+        // kullanıldığında geciken onServiceInfoCallbackUnregistered / onServiceLost olayları
+        // RejectedExecutionException fırlatıp uygulamayı çökertebilir. Bu yüzden asla reddetmeyen
+        // doğrudan güvenli yürütücü kullanılır.
+        val safeExecutor = java.util.concurrent.Executor { cmd -> runCatching { cmd.run() } }
 
         val discoveryListener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) = Unit
@@ -539,38 +543,47 @@ class AdbBridge(
             override fun onServiceLost(serviceInfo: NsdServiceInfo) = Unit
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    val cb = object : NsdManager.ServiceInfoCallback {
-                        override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
-                        override fun onServiceUpdated(info: NsdServiceInfo) {
-                            val host = info.hostAddresses.firstOrNull { !it.isLinkLocalAddress }?.hostAddress
-                                ?: info.hostAddresses.firstOrNull()?.hostAddress
-                                ?: "127.0.0.1"
-                            val port = info.port
-                            if (port > 0 && seenKeys.add("$host:$port")) {
-                                found.add(AdbEndpoint(host, port, info.serviceName.orEmpty()))
-                                firstHit.complete(Unit)
+                if (closed.get()) return
+                runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        val cb = object : NsdManager.ServiceInfoCallback {
+                            override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) = Unit
+                            override fun onServiceUpdated(info: NsdServiceInfo) {
+                                if (closed.get()) return
+                                runCatching {
+                                    val host = info.hostAddresses.firstOrNull { !it.isLinkLocalAddress }?.hostAddress
+                                        ?: info.hostAddresses.firstOrNull()?.hostAddress
+                                        ?: "127.0.0.1"
+                                    val port = info.port
+                                    if (port > 0 && seenKeys.add("$host:$port")) {
+                                        found.add(AdbEndpoint(host, port, info.serviceName.orEmpty()))
+                                        firstHit.complete(Unit)
+                                    }
+                                }
                             }
+                            override fun onServiceLost() = Unit
+                            override fun onServiceInfoCallbackUnregistered() = Unit
                         }
-                        override fun onServiceLost() = Unit
-                        override fun onServiceInfoCallbackUnregistered() = Unit
-                    }
-                    activeCallbacks.add(cb)
-                    runCatching { nsd.registerServiceInfoCallback(serviceInfo, executor, cb) }
-                } else {
-                    @Suppress("DEPRECATION")
-                    runCatching {
+                        if (!closed.get()) {
+                            activeCallbacks.add(cb)
+                            nsd.registerServiceInfoCallback(serviceInfo, safeExecutor, cb)
+                        }
+                    } else {
+                        @Suppress("DEPRECATION")
                         nsd.resolveService(
                             serviceInfo,
                             object : NsdManager.ResolveListener {
                                 override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
                                 override fun onServiceResolved(info: NsdServiceInfo) {
-                                    @Suppress("DEPRECATION")
-                                    val host = info.host?.hostAddress ?: "127.0.0.1"
-                                    val port = info.port
-                                    if (port > 0 && seenKeys.add("$host:$port")) {
-                                        found.add(AdbEndpoint(host, port, info.serviceName.orEmpty()))
-                                        firstHit.complete(Unit)
+                                    if (closed.get()) return
+                                    runCatching {
+                                        @Suppress("DEPRECATION")
+                                        val host = info.host?.hostAddress ?: "127.0.0.1"
+                                        val port = info.port
+                                        if (port > 0 && seenKeys.add("$host:$port")) {
+                                            found.add(AdbEndpoint(host, port, info.serviceName.orEmpty()))
+                                            firstHit.complete(Unit)
+                                        }
                                     }
                                 }
                             },
@@ -588,13 +601,14 @@ class AdbBridge(
                 kotlinx.coroutines.delay(350)
             }
         } finally {
+            closed.set(true)
             runCatching { nsd.stopServiceDiscovery(discoveryListener) }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                activeCallbacks.forEach { cb ->
+                for (cb in activeCallbacks) {
                     runCatching { nsd.unregisterServiceInfoCallback(cb as NsdManager.ServiceInfoCallback) }
                 }
             }
-            executor.shutdownNow()
+            activeCallbacks.clear()
             runCatching { if (lock?.isHeld == true) lock.release() }
         }
         found.toList()
