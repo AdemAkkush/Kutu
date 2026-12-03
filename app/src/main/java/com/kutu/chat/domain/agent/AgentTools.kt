@@ -92,18 +92,26 @@ object AgentTools {
     const val SUBMIT_PLAN = "submit_plan"
     const val RUN_SUBAGENT = "run_subagent"
     const val VERIFY_PROJECT = "verify_project"
+    const val ADB_STATUS = "adb_status"
+    const val ADB_INSTALL = "adb_install"
+    const val ADB_LOGCAT = "adb_logcat"
+    const val ADB_SCREENSHOT = "adb_screenshot"
+    const val ADB_UI_TREE = "adb_ui_tree"
+    const val ADB_SHELL = "adb_shell"
 
     val MUTATING_TOOLS = setOf(
         WRITE_FILE, EDIT_FILE, MULTI_EDIT, DELETE_FILE, MOVE_FILE,
         RUN_SHELL, TERMUX_RUN, TERMUX_BG_START, TERMUX_BG_STOP,
         GITHUB_PULL, GITHUB_PUSH, GITHUB_RUN_WORKFLOW, GITHUB_CREATE_PR, GITHUB_CREATE_BRANCH,
         INSTALL_SKILL, VERIFY_PROJECT,
+        ADB_INSTALL, ADB_SHELL,
     )
 
     val READ_ONLY_SUBAGENT_TOOLS = setOf(
         LIST_DIR, READ_FILE, SEARCH_FILES, FIND_FILES, CODE_OUTLINE,
         WORKSPACE_DIFF, WEB_SEARCH, WEB_FETCH, LIST_SKILLS, LOAD_SKILL,
         GITHUB_STATUS, GITHUB_CI_STATUS, GITHUB_CI_LOGS, GITHUB_ISSUES, GITHUB_PR_DIFF,
+        ADB_STATUS, ADB_LOGCAT, ADB_UI_TREE,
     )
 
     private val MCP_MUTATING_HINT = Regex("(create|delete|remove|update|write|edit|post|put|patch|send|exec|run|deploy|merge|push)", RegexOption.IGNORE_CASE)
@@ -137,6 +145,12 @@ object AgentTools {
         name == SUBMIT_PLAN -> "Uygulama planı"
         name == RUN_SUBAGENT -> "Alt ajan çalıştır"
         name == VERIFY_PROJECT -> "Projeyi doğrula (Test/Derleme)"
+        name == ADB_STATUS -> "ADB bağlantı durumu"
+        name == ADB_INSTALL -> "ADB APK kur & başlat"
+        name == ADB_LOGCAT -> "ADB Logcat / Crash oku"
+        name == ADB_SCREENSHOT -> "ADB ekran görüntüsü"
+        name == ADB_UI_TREE -> "ADB UI ağacı (Ekran düzeni)"
+        name == ADB_SHELL -> "ADB Shell komutu"
         name == WRITE_FILE -> "Dosya yaz"
         name == EDIT_FILE -> "Dosya düzenle"
         name == MULTI_EDIT -> "Çoklu dosya düzenle"
@@ -194,6 +208,7 @@ object AgentTools {
         includeShell: Boolean = true,
         includeGitHub: Boolean = false,
         includeTermux: Boolean = false,
+        includeAdb: Boolean = false,
         includePlanTool: Boolean = true,
         includeSubagent: Boolean = true,
         mcpTools: List<McpRemoteTool> = emptyList(),
@@ -546,6 +561,63 @@ object AgentTools {
                 )),
             )))
         }
+        if (includeAdb) {
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = ADB_STATUS,
+                description = "Check Wireless ADB connection, auto-discover the Android Wireless Debugging port via mDNS, auto-install Termux android-tools if missing, and list connected devices.",
+                parameters = schema(emptyList(), mapOf(
+                    "serial" to prop("string", "Optional preferred ADB device serial or host:port."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = ADB_INSTALL,
+                description = "Install an APK onto the Android device via Wireless ADB (`adb install -r`) and optionally launch the app.",
+                parameters = schema(listOf("apk_path"), mapOf(
+                    "apk_path" to prop("string", "APK path (relative to workspace, absolute /sdcard/..., or Termux ~/...)."),
+                    "launch_package" to prop("string", "Optional Android package name to launch immediately after install (e.g. com.example.app)."),
+                    "launch_activity" to prop("string", "Optional activity name to start with `am start -n` (e.g. .MainActivity)."),
+                    "grant_permissions" to prop("boolean", "Auto-grant runtime permissions via `-g` (default: true)."),
+                    "allow_downgrade" to prop("boolean", "Allow version downgrade via `-d` (default: false)."),
+                    "serial" to prop("string", "Optional target ADB device serial."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = ADB_LOGCAT,
+                description = "Read Android Logcat or crash stack traces (`FATAL EXCEPTION` / `AndroidRuntime`) from the connected device.",
+                parameters = schema(emptyList(), mapOf(
+                    "package_name" to prop("string", "Optional app package name to filter by its live PID or stack traces."),
+                    "crash_only" to prop("boolean", "Read only the Android crash buffer (`logcat -b crash`, default: false)."),
+                    "filter" to prop("string", "Optional case-insensitive regex/text filter."),
+                    "lines" to prop("integer", "Max lines to return 10-400 (default: 120)."),
+                    "clear_first" to prop("boolean", "Clear the logcat buffer (`adb logcat -c`) instead of dumping (default: false)."),
+                    "serial" to prop("string", "Optional target ADB device serial."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = ADB_SCREENSHOT,
+                description = "Capture a live screenshot of the Android device screen via ADB for visual inspection.",
+                parameters = schema(emptyList(), mapOf(
+                    "serial" to prop("string", "Optional target ADB device serial."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = ADB_UI_TREE,
+                description = "Dump the live Android UI hierarchy (`uiautomator dump`) into a compact list of visible/clickable elements with text, resource-id, and exact tap coordinates @(x,y).",
+                parameters = schema(emptyList(), mapOf(
+                    "include_all" to prop("boolean", "Include container nodes without text/clickable flags (default: false)."),
+                    "serial" to prop("string", "Optional target ADB device serial."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = ADB_SHELL,
+                description = "Run a safe `adb shell` command on the connected Android device (e.g. `input tap x y`, `input text ...`, `am start ...`, `pm grant ...`, `pm clear ...`, `dumpsys activity top`).",
+                parameters = schema(listOf("command"), mapOf(
+                    "command" to prop("string", "Shell command to run inside `adb shell`."),
+                    "timeout_sec" to prop("integer", "Timeout in seconds 5-180 (default: 45)."),
+                    "serial" to prop("string", "Optional target ADB device serial."),
+                )),
+            )))
+        }
         mcpTools.forEach { t ->
             add(ToolDefinition(function = ToolFunctionDef(
                 name = t.qualifiedName,
@@ -572,6 +644,8 @@ class AgentToolExecutor(
     private val termuxBridge: TermuxBridge? = null,
     private val termuxUrl: String = "",
     private val termuxToken: String = "",
+    private val adbBridge: AdbBridge? = null,
+    private val adbTarget: String = "",
     private val skillManager: SkillManager? = null,
     private val disabledSkills: Set<String> = emptySet(),
     private val mcpClient: McpClient? = null,
@@ -1157,6 +1231,84 @@ class AgentToolExecutor(
                         preError = preErr,
                     )
                 }
+                AgentTools.ADB_STATUS -> {
+                    val preErr = if (adbBridge == null || termuxUrl.isBlank()) {
+                        "Kablosuz ADB etkin değil. Ayarlar → Ajan → Kablosuz ADB bölümünden etkinleştirin."
+                    } else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = args.str("serial").ifBlank { "Cihaz & mDNS durumu" },
+                        detail = "ADB bağlantısı ve bağlı cihazlar denetlenecek",
+                        mutating = false, preError = preErr,
+                    )
+                }
+                AgentTools.ADB_INSTALL -> {
+                    val apk = args.str("apk_path").trim()
+                    val pkg = args.str("launch_package").trim()
+                    val preErr = when {
+                        adbBridge == null || termuxUrl.isBlank() -> "Kablosuz ADB etkin değil."
+                        apk.isBlank() -> "apk_path boş olamaz."
+                        else -> null
+                    }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = apk.substringAfterLast('/') + if (pkg.isNotBlank()) " → $pkg" else "",
+                        detail = "APK telefona kurulacak: $apk" + if (pkg.isNotBlank()) "\nArdından başlatılacak: $pkg" else "",
+                        mutating = true, preError = preErr,
+                    )
+                }
+                AgentTools.ADB_LOGCAT -> {
+                    val pkg = args.str("package_name").trim()
+                    val crash = args.bool("crash_only", false)
+                    val clear = args.bool("clear_first", false)
+                    val preErr = if (adbBridge == null || termuxUrl.isBlank()) "Kablosuz ADB etkin değil." else null
+                    val label = when {
+                        clear -> "Tamponu temizle"
+                        crash && pkg.isNotBlank() -> "$pkg (crash)"
+                        crash -> "Crash logları"
+                        pkg.isNotBlank() -> pkg
+                        else -> "Son loglar"
+                    }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = label,
+                        detail = "ADB Logcat okunacak ($label)",
+                        mutating = false, preError = preErr,
+                    )
+                }
+                AgentTools.ADB_SCREENSHOT -> {
+                    val preErr = if (adbBridge == null || termuxUrl.isBlank()) "Kablosuz ADB etkin değil." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "Canlı cihaz ekranı",
+                        detail = "ADB ile cihaz ekran görüntüsü alınacak",
+                        mutating = false, preError = preErr,
+                    )
+                }
+                AgentTools.ADB_UI_TREE -> {
+                    val preErr = if (adbBridge == null || termuxUrl.isBlank()) "Kablosuz ADB etkin değil." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "Ekran öğeleri & koordinatlar",
+                        detail = "uiautomator dump ile canlı UI ağacı okunacak",
+                        mutating = false, preError = preErr,
+                    )
+                }
+                AgentTools.ADB_SHELL -> {
+                    val cmd = args.str("command").trim()
+                    val danger = AdbBridge.checkDangerousAdbShell(cmd)
+                    val preErr = when {
+                        adbBridge == null || termuxUrl.isBlank() -> "Kablosuz ADB etkin değil."
+                        danger != null -> danger
+                        else -> null
+                    }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = cmd.take(80),
+                        detail = "adb shell $cmd",
+                        mutating = true, preError = preErr,
+                    )
+                }
                 else -> {
                     val mcpTool = mcpTools.firstOrNull { it.qualifiedName == name }
                     if (mcpTool != null) {
@@ -1228,6 +1380,12 @@ class AgentToolExecutor(
                 AgentTools.INSTALL_SKILL -> execInstallSkill(p.args)
                 AgentTools.VERIFY_PROJECT -> execVerifyProject(p.args)
                 AgentTools.RUN_SUBAGENT -> execRunSubagent(p.args)
+                AgentTools.ADB_STATUS -> execAdbStatus(p.args)
+                AgentTools.ADB_INSTALL -> execAdbInstall(p.args)
+                AgentTools.ADB_LOGCAT -> execAdbLogcat(p.args)
+                AgentTools.ADB_SCREENSHOT -> execAdbScreenshot(p.args)
+                AgentTools.ADB_UI_TREE -> execAdbUiTree(p.args)
+                AgentTools.ADB_SHELL -> execAdbShell(p.args)
                 else -> {
                     val mcpTool = mcpTools.firstOrNull { it.qualifiedName == p.name }
                     if (mcpTool != null) execMcpTool(mcpTool, p.args)
@@ -1893,6 +2051,97 @@ class AgentToolExecutor(
         return ToolExecutionResult(ok = ok, modelOutput = result.take(MAX_TOOL_MODEL_CHARS), displayOutput = result.take(4000))
     }
 
+    private suspend fun execAdbStatus(args: JsonObject): ToolExecutionResult {
+        val bridge = adbBridge ?: return ToolExecutionResult(false, "Kablosuz ADB etkin değil.", "ADB etkin değil.")
+        val serial = args.str("serial").trim()
+        val conn = bridge.ensureConnected(termuxUrl, termuxToken, adbTarget, preferredSerial = serial)
+        val out = buildString {
+            append(conn.message).append('\n')
+            if (conn.devices.isNotEmpty()) {
+                append("\nBağlı cihazlar:\n")
+                conn.devices.forEach { d ->
+                    append("- ${d.serial} [${d.state}]")
+                    if (d.model.isNotBlank()) append(" (${d.model})")
+                    append('\n')
+                }
+            }
+            if (conn.discoveredEndpoints.isNotEmpty()) {
+                append("\nmDNS ile bulunan portlar: ")
+                append(conn.discoveredEndpoints.joinToString { it.hostPort })
+                append('\n')
+            }
+        }.trim()
+        return ToolExecutionResult(ok = conn.ok, modelOutput = out, displayOutput = out)
+    }
+
+    private suspend fun execAdbInstall(args: JsonObject): ToolExecutionResult {
+        val bridge = adbBridge ?: return ToolExecutionResult(false, "Kablosuz ADB etkin değil.", "ADB etkin değil.")
+        val rawPath = args.str("apk_path").trim()
+        val resolvedPath = if (!rawPath.startsWith("/") && !rawPath.startsWith("~/") && !rawPath.startsWith("\$")) {
+            val base = backend.nativeDir
+            if (base != null) java.io.File(base, rawPath).absolutePath else rawPath
+        } else rawPath
+        return bridge.installApk(
+            termuxUrl = termuxUrl,
+            termuxToken = termuxToken,
+            savedTarget = adbTarget,
+            apkPath = resolvedPath,
+            launchPackage = args.str("launch_package").trim(),
+            launchActivity = args.str("launch_activity").trim(),
+            grantPermissions = args.bool("grant_permissions", true),
+            allowDowngrade = args.bool("allow_downgrade", false),
+            serial = args.str("serial").trim(),
+        )
+    }
+
+    private suspend fun execAdbLogcat(args: JsonObject): ToolExecutionResult {
+        val bridge = adbBridge ?: return ToolExecutionResult(false, "Kablosuz ADB etkin değil.", "ADB etkin değil.")
+        return bridge.logcat(
+            termuxUrl = termuxUrl,
+            termuxToken = termuxToken,
+            savedTarget = adbTarget,
+            packageName = args.str("package_name").trim(),
+            crashOnly = args.bool("crash_only", false),
+            filter = args.str("filter").trim(),
+            lines = args.int("lines", 120),
+            clearFirst = args.bool("clear_first", false),
+            serial = args.str("serial").trim(),
+        )
+    }
+
+    private suspend fun execAdbScreenshot(args: JsonObject): ToolExecutionResult {
+        val bridge = adbBridge ?: return ToolExecutionResult(false, "Kablosuz ADB etkin değil.", "ADB etkin değil.")
+        return bridge.screenshot(
+            termuxUrl = termuxUrl,
+            termuxToken = termuxToken,
+            savedTarget = adbTarget,
+            serial = args.str("serial").trim(),
+        ).first
+    }
+
+    private suspend fun execAdbUiTree(args: JsonObject): ToolExecutionResult {
+        val bridge = adbBridge ?: return ToolExecutionResult(false, "Kablosuz ADB etkin değil.", "ADB etkin değil.")
+        return bridge.uiTree(
+            termuxUrl = termuxUrl,
+            termuxToken = termuxToken,
+            savedTarget = adbTarget,
+            includeAll = args.bool("include_all", false),
+            serial = args.str("serial").trim(),
+        )
+    }
+
+    private suspend fun execAdbShell(args: JsonObject): ToolExecutionResult {
+        val bridge = adbBridge ?: return ToolExecutionResult(false, "Kablosuz ADB etkin değil.", "ADB etkin değil.")
+        return bridge.shell(
+            termuxUrl = termuxUrl,
+            termuxToken = termuxToken,
+            savedTarget = adbTarget,
+            command = args.str("command").trim(),
+            timeoutSec = args.int("timeout_sec", 45),
+            serial = args.str("serial").trim(),
+        )
+    }
+
     companion object {
         private const val MAX_TOOL_MODEL_CHARS = 24_000
 
@@ -1940,6 +2189,7 @@ object AgentSystemPrompt {
         githubRepo: String = "",
         githubBranch: String = "",
         hasTermux: Boolean = false,
+        hasAdb: Boolean = false,
         projectRules: String = "",
         repoMap: String = "",
         skillsIndex: String = "",
@@ -1953,6 +2203,9 @@ object AgentSystemPrompt {
         append("- Shell (`run_shell`): ").append(if (hasShell) "Enabled (/system/bin/sh in project root)" else "Disabled (SAF folder — file tools only)").append('\n')
         if (hasTermux) {
             append("- Local Termux Linux (`termux_run`, `termux_bg_start`, `termux_bg_logs`, `termux_bg_stop`, `verify_project`): Enabled (auto-wakes on demand). You can compile/test (`gradle`, `java`, `python`, `node`, `npm`, `aapt2`), install missing packages (`pkg install -y`, `pip install`, `npm install`, `sdkmanager`), or launch dev servers.\n")
+        }
+        if (hasAdb) {
+            append("- Wireless ADB (`adb_status`, `adb_install`, `adb_logcat`, `adb_screenshot`, `adb_ui_tree`, `adb_shell`): Enabled (auto-discovers port via mDNS & installs Termux `android-tools` if needed). You can install compiled APKs directly onto this phone, launch them, inspect live Logcat/crash traces, capture screenshots, read UI coordinates, and automate taps/inputs.\n")
         }
         if (githubRepo.isNotBlank()) {
             append("- Linked GitHub repo: `$githubRepo` (branch: `$githubBranch`). Tools available: `github_status`, `github_pull`, `github_push`, `github_create_branch`, `github_ci_status`, `github_ci_logs`, `github_run_workflow`, `github_issues`, `github_create_pr`, `github_pr_diff`, `github_download_release`.\n")
@@ -1988,7 +2241,7 @@ object AgentSystemPrompt {
         append("3. **Plan complex work**: Call `todo_write` for multi-step tracking; in Plan Mode (or high-risk refactors) call `submit_plan` before writing code.\n")
         append("4. **Delegate heavy exploration/reviews**: Use `run_subagent(role=\"research\"|\"reviewer\", task=...)` to inspect large codebases, dissect logs, or review your diff without bloating main context.\n")
         append("5. **Edit surgically**: Use `edit_file` for a single replacement, `multi_edit` for multiple edits in one file, and `write_file` only for new or small files.\n")
-        append("6. **Verify your work**: Use `workspace_diff` to inspect edits and `verify_project` / `termux_run` / `github_ci_logs` to confirm builds and tests pass.\n")
+        append("6. **Verify & test on-device**: Use `workspace_diff` to inspect edits, `verify_project` / `termux_run` / `github_ci_logs` to confirm builds, and when ADB is enabled use `adb_install` + `adb_logcat` + `adb_screenshot`/`adb_ui_tree` to install, run, and diagnose crashes live on the device.\n")
         append("7. **Web, MCP & live preview**: Use `web_search` + `web_fetch` (or connected `mcp__*` tools) for up-to-date docs; use `preview_web` to display HTML/CSS/JS or `http://127.0.0.1:<port>`.\n")
         append("8. **Ask cleanly & remember**: Call `ask_user` for ambiguous choices; save durable build/architecture conventions via `project_memory` (`KUTU.md`).\n")
         append("9. If the user rejects an action, accept it politely and propose an alternative.\n")

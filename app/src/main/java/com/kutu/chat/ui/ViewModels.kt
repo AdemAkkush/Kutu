@@ -792,6 +792,106 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         termuxStatus = "Yeni güvenlik anahtarı oluşturuldu. Termux köprü komutunu yeniden kopyalayıp çalıştırın."
     }
 
+    // ---- Kablosuz ADB (Termux android-tools + mDNS) ----
+
+    var adbBusy by mutableStateOf(false)
+    var adbStatus by mutableStateOf<String?>(null)
+    var adbDiscoveredConnect by mutableStateOf<List<com.kutu.chat.domain.agent.AdbEndpoint>>(emptyList())
+    var adbDiscoveredPairing by mutableStateOf<List<com.kutu.chat.domain.agent.AdbEndpoint>>(emptyList())
+
+    fun autoConnectAdb() {
+        if (adbBusy) return
+        val s = c.settings.settings.value
+        if (!s.termuxEnabled || s.termuxUrl.isBlank()) {
+            adbStatus = "Hata: Önce yukarıdan Termux köprüsünü etkinleştirin."
+            return
+        }
+        adbBusy = true
+        adbStatus = "mDNS taranıyor ve ADB bağlanıyor…"
+        viewModelScope.launch {
+            runCatching {
+                c.adb.ensureConnected(s.termuxUrl, s.termuxToken, s.adbTarget, autoInstall = true)
+            }.onSuccess { res ->
+                if (res.discoveredEndpoints.isNotEmpty()) adbDiscoveredConnect = res.discoveredEndpoints
+                if (res.ok && res.activeSerial.isNotBlank()) {
+                    c.settings.update { it.copy(adbTarget = res.activeSerial, adbEnabled = true) }
+                }
+                adbStatus = if (res.ok) "✓ ${res.message}" else "Hata: ${res.message}"
+            }.onFailure { e ->
+                adbStatus = "Hata: ${e.message ?: "ADB bağlanamadı"}"
+            }
+            adbBusy = false
+        }
+    }
+
+    fun scanAdbPairingPorts(onFound: (String) -> Unit) {
+        if (adbBusy) return
+        adbBusy = true
+        adbStatus = "Eşleştirme portu (mDNS) taranıyor…"
+        viewModelScope.launch {
+            runCatching { c.adb.discoverPairingEndpoints(3_000L) }
+                .onSuccess { list ->
+                    adbDiscoveredPairing = list
+                    val first = list.firstOrNull()
+                    if (first != null) {
+                        onFound("127.0.0.1:${first.port}")
+                        adbStatus = "Eşleştirme portu bulundu: 127.0.0.1:${first.port}. 6 haneli kodu girip Eşleştir'e basın."
+                    } else {
+                        adbStatus = "Eşleştirme portu bulunamadı. Kablosuz Hata Ayıklama → 'Eşleştirme kodu ile cihaz eşle' ekranını bölünmüş ekranda açın."
+                    }
+                }
+                .onFailure { e ->
+                    adbStatus = "Hata: ${e.message ?: "Tarama başarısız"}"
+                }
+            adbBusy = false
+        }
+    }
+
+    fun pairAdb(hostPort: String, code: String) {
+        if (adbBusy) return
+        val s = c.settings.settings.value
+        if (!s.termuxEnabled || s.termuxUrl.isBlank()) {
+            adbStatus = "Hata: Önce yukarıdan Termux köprüsünü etkinleştirin."
+            return
+        }
+        adbBusy = true
+        adbStatus = "Eşleştiriliyor…"
+        viewModelScope.launch {
+            runCatching { c.adb.pair(s.termuxUrl, s.termuxToken, hostPort, code) }
+                .onSuccess { (ok, msg) ->
+                    adbStatus = if (ok) "✓ $msg" else "Hata: $msg"
+                }
+                .onFailure { e ->
+                    adbStatus = "Hata: ${e.message ?: "Eşleştirme başarısız"}"
+                }
+            adbBusy = false
+        }
+    }
+
+    fun connectAdb(hostPort: String) {
+        if (adbBusy) return
+        val s = c.settings.settings.value
+        if (!s.termuxEnabled || s.termuxUrl.isBlank()) {
+            adbStatus = "Hata: Önce yukarıdan Termux köprüsünü etkinleştirin."
+            return
+        }
+        adbBusy = true
+        adbStatus = "Bağlanıyor…"
+        viewModelScope.launch {
+            runCatching { c.adb.connect(s.termuxUrl, s.termuxToken, hostPort) }
+                .onSuccess { res ->
+                    if (res.ok && res.activeSerial.isNotBlank()) {
+                        c.settings.update { it.copy(adbTarget = res.activeSerial, adbEnabled = true) }
+                    }
+                    adbStatus = if (res.ok) "✓ ${res.message}" else "Hata: ${res.message}"
+                }
+                .onFailure { e ->
+                    adbStatus = "Hata: ${e.message ?: "Bağlanılamadı"}"
+                }
+            adbBusy = false
+        }
+    }
+
     fun exportBackup(uri: Uri) = runBackup("Yedek alındı.") {
         val out = c.app.contentResolver.openOutputStream(uri) ?: throw BackupException("Dosya yazılamadı.")
         out.use { c.backup.export(it) }

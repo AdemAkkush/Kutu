@@ -109,13 +109,23 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.filled.Adb
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
 import com.kutu.chat.data.api.NvidiaApi
+import com.kutu.chat.domain.agent.AdbScreenshotPayload
 import com.kutu.chat.domain.agent.AgentToolRecord
 import com.kutu.chat.domain.agent.AgentTools
 import com.kutu.chat.domain.agent.ApprovalDecision
@@ -131,12 +141,13 @@ import com.kutu.chat.ui.theme.LocalCodeColors
 import com.kutu.chat.ui.theme.LocalDarkTheme
 import kotlinx.coroutines.delay
 
-private enum class ToolCategory { EXPLORE, FILE_EDIT, TERMINAL, GITHUB, QUESTION, TODO, PREVIEW, PLAN, SUBAGENT, SKILL, MCP }
+private enum class ToolCategory { EXPLORE, FILE_EDIT, TERMINAL, GITHUB, QUESTION, TODO, PREVIEW, PLAN, SUBAGENT, SKILL, MCP, ADB_SHOT }
 
 private fun categorizeTool(name: String): ToolCategory = when {
     name == AgentTools.ASK_USER -> ToolCategory.QUESTION
     name == AgentTools.TODO_WRITE -> ToolCategory.TODO
     name == AgentTools.PREVIEW_WEB -> ToolCategory.PREVIEW
+    name == AgentTools.ADB_SCREENSHOT -> ToolCategory.ADB_SHOT
     name == AgentTools.SUBMIT_PLAN -> ToolCategory.PLAN
     name == AgentTools.RUN_SUBAGENT -> ToolCategory.SUBAGENT
     name in setOf(AgentTools.LIST_SKILLS, AgentTools.LOAD_SKILL, AgentTools.FIND_SKILLS, AgentTools.INSTALL_SKILL) -> ToolCategory.SKILL
@@ -148,6 +159,7 @@ private fun categorizeTool(name: String): ToolCategory = when {
     name in setOf(
         AgentTools.RUN_SHELL, AgentTools.TERMUX_RUN, AgentTools.VERIFY_PROJECT,
         AgentTools.TERMUX_BG_START, AgentTools.TERMUX_BG_LOGS, AgentTools.TERMUX_BG_STOP,
+        AgentTools.ADB_INSTALL, AgentTools.ADB_SHELL, AgentTools.ADB_LOGCAT,
     ) -> ToolCategory.TERMINAL
     name in setOf(
         AgentTools.GITHUB_STATUS, AgentTools.GITHUB_PULL, AgentTools.GITHUB_PUSH,
@@ -259,6 +271,9 @@ fun ToolCallList(
                             record = record,
                         )
                         categorizeTool(record.name) == ToolCategory.PREVIEW -> WebPreviewCard(
+                            record = record,
+                        )
+                        categorizeTool(record.name) == ToolCategory.ADB_SHOT -> AdbScreenshotCard(
                             record = record,
                         )
                         awaitingApproval -> ApprovalActionCard(
@@ -1615,6 +1630,92 @@ private fun SubagentToolCard(record: AgentToolRecord) {
     }
 }
 
+@Composable
+private fun AdbScreenshotCard(record: AgentToolRecord) {
+    val payload = remember(record.output) {
+        runCatching { NvidiaApi.JSON.decodeFromString<AdbScreenshotPayload>(record.output) }.getOrNull()
+    }
+    val bitmap = remember(payload?.filePath) {
+        payload?.filePath?.takeIf { it.isNotBlank() }?.let { path ->
+            runCatching { BitmapFactory.decodeFile(path)?.asImageBitmap() }.getOrNull()
+        }
+    }
+    var fullScreen by remember { mutableStateOf(false) }
+    val running = record.status == ToolStatus.RUNNING
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (running) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Default.Screenshot, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("ADB Ekran Görüntüsü", style = MaterialTheme.typography.labelLarge)
+                    val subtitle = when {
+                        running -> "Cihaz ekranı yakalanıyor…"
+                        payload != null && payload.width > 0 -> "${payload.serial} · ${payload.width}×${payload.height} (${payload.sizeKb} KB)"
+                        record.status == ToolStatus.ERROR -> record.output.take(120)
+                        else -> record.summary
+                    }
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (record.status == ToolStatus.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = "ADB ekran görüntüsü",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { fullScreen = true },
+                )
+            } else if (record.status == ToolStatus.ERROR && record.output.isNotBlank()) {
+                CodeOutputBox(record.output, isError = true)
+            }
+        }
+    }
+
+    if (fullScreen && bitmap != null) {
+        Dialog(onDismissRequest = { fullScreen = false }) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("ADB Ekran Görüntüsü", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { fullScreen = false }) {
+                            Icon(Icons.Default.Close, contentDescription = "Kapat")
+                        }
+                    }
+                    Image(
+                        bitmap = bitmap,
+                        contentDescription = "ADB ekran görüntüsü tam ekran",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 560.dp).clip(RoundedCornerShape(10.dp)),
+                    )
+                }
+            }
+        }
+    }
+}
+
 private fun toolIcon(name: String): ImageVector = when {
     name == AgentTools.LIST_DIR -> Icons.Default.FolderOpen
     name == AgentTools.READ_FILE -> Icons.Default.Description
@@ -1632,6 +1733,12 @@ private fun toolIcon(name: String): ImageVector = when {
     name == AgentTools.SUBMIT_PLAN -> Icons.AutoMirrored.Filled.FactCheck
     name == AgentTools.RUN_SUBAGENT -> Icons.Default.SmartToy
     name == AgentTools.VERIFY_PROJECT -> Icons.Default.Verified
+    name == AgentTools.ADB_STATUS -> Icons.Default.Adb
+    name == AgentTools.ADB_INSTALL -> Icons.Default.SystemUpdate
+    name == AgentTools.ADB_LOGCAT -> Icons.Default.BugReport
+    name == AgentTools.ADB_SCREENSHOT -> Icons.Default.Screenshot
+    name == AgentTools.ADB_UI_TREE -> Icons.Default.PhoneAndroid
+    name == AgentTools.ADB_SHELL -> Icons.Default.Adb
     name == AgentTools.WRITE_FILE -> Icons.AutoMirrored.Filled.NoteAdd
     name == AgentTools.EDIT_FILE || name == AgentTools.MULTI_EDIT -> Icons.Default.Edit
     name == AgentTools.DELETE_FILE -> Icons.Default.DeleteOutline

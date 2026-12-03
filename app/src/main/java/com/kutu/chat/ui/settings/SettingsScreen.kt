@@ -8,6 +8,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Adb
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Refresh
@@ -28,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import com.kutu.chat.domain.Providers
+import com.kutu.chat.domain.agent.AdbBridge
 import com.kutu.chat.domain.agent.McpClient
 import com.kutu.chat.domain.agent.McpServerConfig
 import com.kutu.chat.domain.agent.TermuxBridge
@@ -610,6 +612,139 @@ fun SettingsScreen(
                 }
                 copiedStep?.let { msg ->
                     Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            SettingsCard("Kablosuz ADB (Cihazda Kur & Test Et)", Icons.Default.Adb) {
+                var adbTargetInput by remember(settings.adbTarget) { mutableStateOf(settings.adbTarget) }
+                var pairingHostPort by remember { mutableStateOf("") }
+                var pairingCode by remember { mutableStateOf("") }
+                var showPairingSection by remember { mutableStateOf(false) }
+
+                Text(
+                    "Termux android-tools ve otomatik mDNS port bulma ile bilgisayar olmadan telefona doğrudan APK kurun, " +
+                        "canlı Logcat/crash okuyun, ekran görüntüsü alın ve UI testi yaptırın.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ToggleRow(
+                    "Kablosuz ADB araçlarını etkinleştir",
+                    settings.adbEnabled,
+                    enabled = settings.termuxEnabled,
+                ) { v ->
+                    vm.update { it.copy(adbEnabled = v) }
+                }
+                if (!settings.termuxEnabled) {
+                    Text(
+                        "Önce yukarıdan Termux yerel derleme köprüsünü etkinleştirin.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedTextField(
+                    value = adbTargetInput,
+                    onValueChange = {
+                        adbTargetInput = it
+                        vm.update { s -> s.copy(adbTarget = it.trim()) }
+                    },
+                    label = { Text("ADB adresi (opsiyonel — boşsa mDNS otomatik bulur)") },
+                    placeholder = { Text("127.0.0.1:41235 veya sadece port") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { vm.autoConnectAdb() },
+                        enabled = !vm.adbBusy && settings.termuxEnabled,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(if (vm.adbBusy) "Bağlanıyor…" else "Otomatik bul & bağlan")
+                    }
+                    OutlinedButton(
+                        onClick = { vm.connectAdb(adbTargetInput) },
+                        enabled = !vm.adbBusy && settings.termuxEnabled && adbTargetInput.isNotBlank(),
+                    ) {
+                        Text("Bağlan")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching { context.startActivity(AdbBridge.developerOptionsIntent()) }
+                                .onFailure { vm.adbStatus = "Geliştirici Seçenekleri açılamadı; Ayarlar'dan manuel açın." }
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
+                        Text("Geliştirici Seçenekleri")
+                    }
+                    OutlinedButton(
+                        onClick = { showPairingSection = !showPairingSection },
+                    ) {
+                        Text(if (showPairingSection) "Eşleştirmeyi gizle" else "İlk eşleştirme")
+                    }
+                }
+                if (showPairingSection) {
+                    HorizontalDivider()
+                    Text(
+                        "Android 11+ ilk eşleştirme (tek seferlik): Geliştirici Seçenekleri → Kablosuz Hata Ayıklama → " +
+                            "'Eşleştirme kodu ile cihaz eşle' ekranını bölünmüş ekranda açın; portu otomatik tarayıp 6 haneli kodu girin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = pairingHostPort,
+                            onValueChange = { pairingHostPort = it },
+                            label = { Text("Eşleştirme portu") },
+                            placeholder = { Text("127.0.0.1:37421") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = { vm.scanAdbPairingPorts { found -> pairingHostPort = found } },
+                            enabled = !vm.adbBusy,
+                            modifier = Modifier.padding(top = 6.dp),
+                        ) {
+                            Text("Tara")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = pairingCode,
+                            onValueChange = { pairingCode = it.filter { ch -> ch.isDigit() }.take(8) },
+                            label = { Text("6 haneli kod") },
+                            placeholder = { Text("123456") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { vm.pairAdb(pairingHostPort, pairingCode) },
+                            enabled = !vm.adbBusy && settings.termuxEnabled && pairingHostPort.isNotBlank() && pairingCode.length >= 4,
+                            modifier = Modifier.padding(top = 6.dp),
+                        ) {
+                            Text("Eşleştir")
+                        }
+                    }
+                }
+                vm.adbStatus?.let { status ->
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (status.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
             }

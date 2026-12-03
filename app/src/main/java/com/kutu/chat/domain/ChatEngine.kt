@@ -109,6 +109,7 @@ class ChatEngine(
     private val termuxBridge: TermuxBridge? = null,
     private val skillManager: SkillManager? = null,
     private val mcpClient: McpClient? = null,
+    private val adbBridge: com.kutu.chat.domain.agent.AdbBridge? = null,
 ) {
     private val chats = db.chatDao()
     private val messages = db.messageDao()
@@ -700,6 +701,7 @@ class ChatEngine(
             val gitLink = githubSync?.getLink(chat.workspaceUri)
             val liveSettings = settingsStore.settings.value
             val hasTermux = termuxBridge != null && liveSettings.termuxEnabled && liveSettings.termuxUrl.isNotBlank()
+            val hasAdb = hasTermux && adbBridge != null && liveSettings.adbEnabled
             val topEntries = runCatching {
                 backend.listDir("", maxDepth = 2, maxEntries = 35).map { if (it.isDir) "${it.path}/" else it.path }
             }.getOrDefault(emptyList())
@@ -755,6 +757,8 @@ class ChatEngine(
                 termuxBridge = if (hasTermux) termuxBridge else null,
                 termuxUrl = liveSettings.termuxUrl,
                 termuxToken = liveSettings.termuxToken,
+                adbBridge = if (hasAdb) adbBridge else null,
+                adbTarget = liveSettings.adbTarget,
                 skillManager = skillManager,
                 disabledSkills = liveSettings.disabledSkills,
                 mcpClient = mcpClient,
@@ -793,6 +797,7 @@ class ChatEngine(
                     githubRepo = gitLink?.fullName.orEmpty(),
                     githubBranch = gitLink?.branch.orEmpty(),
                     hasTermux = hasTermux,
+                    hasAdb = hasAdb,
                     projectRules = projectRules,
                     repoMap = repoMap,
                     skillsIndex = skillsIndex,
@@ -811,6 +816,7 @@ class ChatEngine(
                 includeShell = hasShell,
                 includeGitHub = gitLink != null,
                 includeTermux = hasTermux,
+                includeAdb = hasAdb,
                 includePlanTool = true,
                 includeSubagent = true,
                 mcpTools = discoveredMcpTools,
@@ -1260,6 +1266,31 @@ class ChatEngine(
                     )
                     messages.update(current)
                     publish()
+                }
+
+                // ADB ekran görüntüsü alındıysa ve seçili model görsel (Vision) destekliyorsa görüntüyü modele ilet.
+                val latestShot = toolRecords.takeLast(calls.size).lastOrNull {
+                    it.name == AgentTools.ADB_SCREENSHOT && it.status == ToolStatus.COMPLETED && it.output.startsWith("{")
+                }
+                if (latestShot != null) {
+                    val canSee = Capabilities.describe(
+                        ref.model, emptyMap(), liveSettings.visionConfirmed, liveSettings.visionRejected, key = ref.key,
+                    ).has(Cap.VISION)
+                    if (canSee) {
+                        val payload = runCatching {
+                            NvidiaApi.JSON.decodeFromString<com.kutu.chat.domain.agent.AdbScreenshotPayload>(latestShot.output)
+                        }.getOrNull()
+                        val dataUrl = payload?.filePath?.let(com.kutu.chat.domain.agent.AdbBridge::loadScreenshotDataUrl)
+                        if (dataUrl != null) {
+                            conversation.add(
+                                ChatMessageDto(
+                                    role = "user",
+                                    content = "[ADB Ekran Görüntüsü] Cihazın güncel ekran görüntüsü ekte. Gördüklerine göre devam et.",
+                                    images = listOf(dataUrl),
+                                ),
+                            )
+                        }
+                    }
                 }
 
                 if (step == maxSteps) {

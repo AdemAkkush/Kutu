@@ -15,6 +15,7 @@ import com.kutu.chat.data.github.GitHubSyncManager
 import com.kutu.chat.data.workspace.CheckpointStore
 import com.kutu.chat.data.workspace.WorkspaceManager
 import com.kutu.chat.domain.ChatEngine
+import com.kutu.chat.domain.agent.AdbBridge
 import com.kutu.chat.domain.agent.McpClient
 import com.kutu.chat.domain.agent.SkillManager
 import com.kutu.chat.domain.agent.TermuxBridge
@@ -41,9 +42,10 @@ class AppContainer(val app: Application) {
     val checkpoints = CheckpointStore(app)
     val github = GitHubSyncManager(app)
     val termux = TermuxBridge(autoStarter = TermuxBridge.androidAutoStarter(app))
+    val adb = AdbBridge(termux, app)
     val skills = SkillManager(app)
     val mcp = McpClient()
-    val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux, skills, mcp).also { eng ->
+    val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux, skills, mcp, adb).also { eng ->
         session.getPlanModes().forEach { eng.setPlanMode(it, true) }
     }
     val backup = BackupManager(db, attachments)

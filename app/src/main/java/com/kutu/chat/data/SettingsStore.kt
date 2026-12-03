@@ -86,6 +86,10 @@ data class AppSettings(
     val termuxUrl: String = com.kutu.chat.domain.agent.TermuxBridge.DEFAULT_URL,
     /** Termux köprüsü güvenlik belirteci (Android Keystore'da şifreli saklanır). */
     val termuxToken: String = "",
+    /** Termux android-tools + mDNS üzerinden Kablosuz ADB (kurulum, logcat, ekran görüntüsü, shell) etkin mi? */
+    val adbEnabled: Boolean = false,
+    /** Son bağlanılan Kablosuz ADB adresi (örn. 127.0.0.1:41235; boşsa mDNS ile otomatik bulunur). */
+    val adbTarget: String = "",
     /** Proje bağlandığında otomatik Repo Haritası (dosya ağacı + sembol indeksi) oluşturulsun mu? */
     val repoMapEnabled: Boolean = true,
     /** Ajan dosya düzenlediğinde derleme/test doğrulaması otomatik çalışıp hataları düzeltsin mi? */
@@ -215,6 +219,8 @@ class SettingsStore(private val context: Context) {
             termuxEnabled = prefs.getBoolean("termuxEnabled", d.termuxEnabled),
             termuxUrl = prefs.getString("termuxUrl", d.termuxUrl) ?: d.termuxUrl,
             termuxToken = existingTermuxToken,
+            adbEnabled = prefs.getBoolean("adbEnabled", d.adbEnabled),
+            adbTarget = prefs.getString("adbTarget", d.adbTarget) ?: d.adbTarget,
             repoMapEnabled = prefs.getBoolean("repoMapEnabled", d.repoMapEnabled),
             autoVerifyEnabled = prefs.getBoolean("autoVerifyEnabled", d.autoVerifyEnabled),
             autoVerifyCommand = prefs.getString("autoVerifyCommand", d.autoVerifyCommand) ?: "",
@@ -240,6 +246,8 @@ class SettingsStore(private val context: Context) {
             .putString("githubUser", s.githubUser)
             .putBoolean("termuxEnabled", s.termuxEnabled)
             .putString("termuxUrl", s.termuxUrl)
+            .putBoolean("adbEnabled", s.adbEnabled)
+            .putString("adbTarget", s.adbTarget)
             .putBoolean("repoMapEnabled", s.repoMapEnabled)
             .putBoolean("autoVerifyEnabled", s.autoVerifyEnabled)
             .putString("autoVerifyCommand", s.autoVerifyCommand)

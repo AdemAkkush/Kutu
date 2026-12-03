@@ -478,6 +478,7 @@ fun ChatScreen(
                     workspace = ws,
                     githubBranch = ghLink?.branch,
                     termuxEnabled = settings.termuxEnabled,
+                    adbEnabled = settings.termuxEnabled && settings.adbEnabled,
                     autoApprove = activeAutoApprove,
                     planMode = activePlanMode,
                     onOpenExplorer = onOpenWorkspaceExplorer,
@@ -728,6 +729,7 @@ private fun WorkspaceStrip(
     workspace: WorkspaceRef,
     githubBranch: String?,
     termuxEnabled: Boolean,
+    adbEnabled: Boolean,
     autoApprove: Boolean,
     planMode: Boolean,
     onOpenExplorer: () -> Unit,
@@ -911,6 +913,32 @@ private fun WorkspaceStrip(
                             color = if (termuxEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                         )
+                    }
+                }
+                if (termuxEnabled) {
+                    Surface(
+                        shape = CircleShape,
+                        color = if (adbEnabled) Color(0x220EA5E9) else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenTermuxSettings),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.BugReport,
+                                contentDescription = "ADB",
+                                modifier = Modifier.size(13.dp),
+                                tint = if (adbEnabled) Color(0xFF0284C7) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                if (adbEnabled) "ADB açık" else "ADB kapalı",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (adbEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
