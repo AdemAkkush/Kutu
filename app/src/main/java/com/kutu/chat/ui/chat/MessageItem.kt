@@ -297,6 +297,7 @@ fun AssistantMessage(
                 pendingQuestion = pendingQuestion,
                 pendingPlan = pendingPlan,
                 canUndo = canEdit && !streaming,
+                dockHandlesInteractive = true,
                 onApproval = onApproval,
                 onAnswerQuestion = onAnswerQuestion,
                 onRespondPlan = onRespondPlan,

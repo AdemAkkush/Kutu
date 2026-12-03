@@ -2,102 +2,137 @@ package com.kutu.chat.ui.settings
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
-import androidx.compose.material.icons.filled.Adb
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SmartToy
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Psychology
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.automirrored.filled.Notes
-import androidx.compose.material.icons.filled.RecordVoiceOver
-import androidx.compose.material.icons.filled.BatterySaver
-import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.CleaningServices
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material3.Surface
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
-import com.kutu.chat.domain.Providers
-import com.kutu.chat.domain.agent.AdbBridge
-import com.kutu.chat.domain.agent.McpClient
-import com.kutu.chat.domain.agent.McpServerConfig
-import com.kutu.chat.domain.agent.TermuxBridge
-import com.kutu.chat.ui.components.ConfirmDialog
-import com.kutu.chat.ui.components.ProviderDot
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Notes
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Adb
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.BatterySaver
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.kutu.chat.data.DEFAULT_BASE_URL
+import com.kutu.chat.data.AppSettings
 import com.kutu.chat.data.DEFAULT_SYSTEM_PROMPT
+import com.kutu.chat.data.ModelsState
 import com.kutu.chat.data.ThemeMode
 import com.kutu.chat.data.VoiceProcessor
-import com.kutu.chat.domain.Capabilities
 import com.kutu.chat.domain.MAGPIE_SPEAKERS
+import com.kutu.chat.domain.Providers
 import com.kutu.chat.domain.TtsEngine
 import com.kutu.chat.domain.TtsModel
+import com.kutu.chat.domain.agent.AdbBridge
+import com.kutu.chat.domain.agent.McpClient
+import com.kutu.chat.domain.agent.McpServerConfig
+import com.kutu.chat.domain.agent.TermuxBridge
 import com.kutu.chat.ui.SettingsViewModel
+import com.kutu.chat.ui.components.ConfirmDialog
 import com.kutu.chat.ui.components.ModelPickerSheet
+import com.kutu.chat.ui.components.ProviderDot
 import kotlin.math.roundToInt
 
 private enum class PickerTarget { DEFAULT, BACKGROUND }
 private enum class SettingsCleanConfirm { UNPINNED, ALL }
+
+private enum class SettingsPage(val title: String) {
+    HUB("Ayarlar"),
+    PROVIDERS("API Sağlayıcıları"),
+    GENERATION("Üretim & Bağlam"),
+    AGENT("Ajan Davranışı"),
+    GITHUB("GitHub Bağlantısı"),
+    TERMUX("Termux (Yerel Derleme)"),
+    ADB("Kablosuz ADB"),
+    MCP("MCP Sunucuları"),
+    VOICE("Sesli Okuma (TTS)"),
+    DATA("Veri & Yedekleme"),
+}
 
 private fun formatStorageSize(bytes: Long): String = when {
     bytes >= 1024L * 1024L -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
@@ -119,13 +154,17 @@ fun SettingsScreen(
 
     LaunchedEffect(Unit) { vm.refreshStorageStats() }
 
+    var page by rememberSaveable { mutableStateOf(SettingsPage.HUB) }
     var picker by remember { mutableStateOf<PickerTarget?>(null) }
-    var systemPrompt by remember(settings.systemPrompt) { mutableStateOf(settings.systemPrompt) }
     var editingProvider by remember { mutableStateOf<String?>(null) }
     var cleanConfirm by remember { mutableStateOf<SettingsCleanConfirm?>(null) }
-    var selectedTab by remember { mutableStateOf(vm.session.settingsTab) }
     val scrollState = rememberScrollState()
-    LaunchedEffect(selectedTab) { scrollState.scrollTo(0) }
+    LaunchedEffect(page) { scrollState.scrollTo(0) }
+
+    BackHandler(enabled = page != SettingsPage.HUB) {
+        page = SettingsPage.HUB
+    }
+
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) vm.exportBackup(uri)
     }
@@ -136,940 +175,54 @@ fun SettingsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Ayarlar") },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri") } },
+                title = { Text(page.title) },
+                navigationIcon = {
+                    IconButton(onClick = { if (page == SettingsPage.HUB) onBack() else page = SettingsPage.HUB }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Geri")
+                    }
+                },
             )
         },
     ) { inner ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(inner),
+                .padding(inner)
+                .verticalScroll(scrollState)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            val tabLabels = listOf("Genel", "Ajan", "Ses", "Veri")
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                tabLabels.forEachIndexed { idx, label ->
-                    SegmentedButton(
-                        selected = selectedTab == idx,
-                        onClick = {
-                            selectedTab = idx
-                            vm.session.settingsTab = idx
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(idx, tabLabels.size),
-                    ) { Text(label, maxLines = 1) }
-                }
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(scrollState)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-            if (selectedTab == 0) {
-            SettingsCard("Sağlayıcılar", Icons.Default.Hub) {
-                Text(
-                    "Kutu, sohbet API'si OpenAI biçimiyle uyumlu sağlayıcılarla çalışır. Kullanmak istediklerinize API anahtarı ekleyin; " +
-                        "model seçicide sağlayıcılar arasında geçiş yapabilirsiniz. Anahtarlar cihazda şifreli saklanır.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            when (page) {
+                SettingsPage.HUB -> SettingsHubContent(
+                    settings = settings,
+                    vm = vm,
+                    onNavigate = { page = it },
+                    onPickDefaultModel = { picker = PickerTarget.DEFAULT },
+                    onPickMemoryModel = { picker = PickerTarget.BACKGROUND },
+                    onOpenMemory = onOpenMemory,
                 )
-                Providers.presets.forEach { def ->
-                    val connected = def.id in settings.configuredProviders
-                    val count = modelsState.modelsOf(def.id).size
-                    Row(
-                        modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium).clickable { editingProvider = def.id }.padding(vertical = 8.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        ProviderDot(def.id, 12.dp)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(def.name, style = MaterialTheme.typography.bodyLarge)
-                            Text(
-                                when {
-                                    def.id in modelsState.loadingProviders -> "Bağlanıyor…"
-                                    modelsState.errors[def.id] != null && connected -> "Hata: bağlantıyı sınayın"
-                                    connected && count > 0 -> "Bağlı · $count model"
-                                    connected -> "Anahtar girildi"
-                                    else -> def.note
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (connected && modelsState.errors[def.id] == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                            )
-                        }
-                        Text(if (connected) "Düzenle" else "Ekle", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
-            SettingsCard("Modeller", Icons.Default.SmartToy) {
-                ModelField("Varsayılan sohbet modeli", Providers.name(settings.defaultProvider) + " · " + settings.defaultModel) { picker = PickerTarget.DEFAULT }
-                ModelField("Arka plan modeli (başlık, özet, hafıza)", Providers.name(settings.memoryProvider) + " · " + settings.memoryModel) { picker = PickerTarget.BACKGROUND }
-                Text(
-                    "Çalışmayan modeller (kaldırılmış ya da hata veren) model seçicide gösterilmez.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                SettingsPage.PROVIDERS -> ProvidersSubPage(
+                    settings = settings,
+                    modelsState = modelsState,
+                    onEditProvider = { editingProvider = it },
                 )
-                if (settings.unavailableModels.isNotEmpty()) {
-                    OutlinedButton(onClick = { vm.update { it.copy(unavailableModels = emptySet()) } }) {
-                        Text("Hata nedeniyle gizlenen ${settings.unavailableModels.size} modeli yeniden göster")
-                    }
-                }
-                Text(
-                    "Arka plan işleri için küçük ve hızlı bir model seçmek hem hızlı hem ucuzdur. Bu model kullanılamazsa sohbetin kendi modeli kullanılır.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            }
-            if (selectedTab == 1) {
-            SettingsCard("Kodlama Ajanı", Icons.Default.SmartToy) {
-                ToggleRow(
-                    "Yeni projelerde otonom mod (onay sormadan uygula)",
-                    settings.agentAutoApproveDefault,
-                ) { v -> vm.update { it.copy(agentAutoApproveDefault = v) } }
-                val stepPresets = listOf(20 to "20", 50 to "50", 100 to "100", 200 to "200", 0 to "Sınırsız")
-                Text(
-                    "Maksimum ajan adımı: " + if (settings.agentMaxSteps <= 0) "Sınırsız (koruma: 500)" else "${settings.agentMaxSteps} adım",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    stepPresets.forEach { (value, label) ->
-                        androidx.compose.material3.FilterChip(
-                            selected = settings.agentMaxSteps == value,
-                            onClick = { vm.update { it.copy(agentMaxSteps = value) } },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                if (settings.agentMaxSteps > 0) {
-                    LabeledSlider(
-                        "Özel adım sınırı",
-                        "${settings.agentMaxSteps} adım",
-                        settings.agentMaxSteps.coerceIn(10, 300).toFloat(),
-                        10f..300f,
-                        28,
-                    ) { v -> vm.update { it.copy(agentMaxSteps = ((v / 10f).roundToInt() * 10).coerceIn(10, 300)) } }
-                }
-                ToggleRow("Otomatik Repo Haritası (proje dosya & sembol indeksi)", settings.repoMapEnabled) { v ->
-                    vm.update { it.copy(repoMapEnabled = v) }
-                }
-                ToggleRow("Otomatik Doğrulama & Düzeltme (Auto-Verify)", settings.autoVerifyEnabled) { v ->
-                    vm.update { it.copy(autoVerifyEnabled = v) }
-                }
-                if (settings.autoVerifyEnabled) {
-                    var verifyCmdInput by remember(settings.autoVerifyCommand) { mutableStateOf(settings.autoVerifyCommand) }
-                    OutlinedTextField(
-                        value = verifyCmdInput,
-                        onValueChange = {
-                            verifyCmdInput = it
-                            vm.update { s -> s.copy(autoVerifyCommand = it.trim()) }
-                        },
-                        label = { Text("Doğrulama komutu (opsiyonel)") },
-                        placeholder = { Text("Boşsa otomatik algılanır: Gradle / npm / pytest / cargo / go") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        "Ajan kod dosyalarını düzenledikten sonra derleme/test komutu otomatik çalışır; hata çıkarsa ajan kendini düzeltir (en fazla 2 tur).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                val allFilesGranted = remember(settings) {
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                        runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
-                    } else true
-                }
-                Text(
-                    if (allFilesGranted) "Tüm Dosyalara Erişim açık: harici klasörlerde doğrudan dosya yolu ve shell desteklenir."
-                    else "Tüm Dosyalara Erişim kapalı: uygulama içi projeler ve SAF klasörleri izinsiz çalışır; harici klasörlerde shell için bu izni açabilirsiniz.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R && !allFilesGranted) {
-                    OutlinedButton(onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(
-                                    android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                    Uri.parse("package:${context.packageName}"),
-                                ),
-                            )
-                        }
-                    }) { Text("Tüm Dosyalara Erişim iznini aç") }
-                }
-            }
-            SettingsCard("MCP Sunucuları (Harici Araçlar)", Icons.Default.Extension) {
-                val servers = remember(settings.mcpServersJson) { McpClient.parseConfigs(settings.mcpServersJson) }
-                var showAddMcp by remember { mutableStateOf(false) }
-
-                Text(
-                    "Model Context Protocol (HTTP/SSE) sunucularını ekleyerek kodlama ajanına güncel dokümanlar (Context7), veritabanı veya özel API araçları kazandırabilirsiniz.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (servers.isEmpty()) {
-                    Text(
-                        "Henüz MCP sunucusu eklenmedi.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    servers.forEach { srv ->
-                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                            Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(srv.name, style = MaterialTheme.typography.labelLarge)
-                                        Text(srv.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                    }
-                                    Switch(
-                                        checked = srv.enabled,
-                                        onCheckedChange = { on ->
-                                            vm.saveMcpServers(servers.map { if (it.id == srv.id) it.copy(enabled = on) else it })
-                                        },
-                                    )
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    OutlinedButton(
-                                        enabled = vm.mcpTestingId == null,
-                                        onClick = { vm.testMcpServer(srv) },
-                                    ) { Text(if (vm.mcpTestingId == srv.id) "Sınanıyor…" else "Araçları sına") }
-                                    IconButton(onClick = { vm.saveMcpServers(servers.filterNot { it.id == srv.id }) }) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Sil", tint = MaterialTheme.colorScheme.error)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(onClick = { showAddMcp = true }) { Text("MCP sunucusu ekle") }
-                    val hasContext7 = servers.any { it.url.contains("context7", ignoreCase = true) }
-                    if (!hasContext7) {
-                        TextButton(onClick = {
-                            vm.saveMcpServers(servers + McpClient.PRESETS.first())
-                        }) { Text("+ Context7 Doküman MCP") }
-                    }
-                }
-                vm.mcpStatus?.let { st ->
-                    Text(
-                        st,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (st.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    )
-                }
-                if (showAddMcp) {
-                    var nameInput by remember { mutableStateOf("") }
-                    var urlInput by remember { mutableStateOf("") }
-                    var keyInput by remember { mutableStateOf("") }
-                    androidx.compose.material3.AlertDialog(
-                        onDismissRequest = { showAddMcp = false },
-                        title = { Text("MCP Sunucusu Ekle") },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedTextField(
-                                    value = nameInput,
-                                    onValueChange = { nameInput = it },
-                                    label = { Text("Sunucu adı") },
-                                    placeholder = { Text("örn. Context7 veya Figma") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = urlInput,
-                                    onValueChange = { urlInput = it },
-                                    label = { Text("MCP HTTP/SSE adresi") },
-                                    placeholder = { Text("https://mcp.context7.com/mcp") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                OutlinedTextField(
-                                    value = keyInput,
-                                    onValueChange = { keyInput = it },
-                                    label = { Text("API Anahtarı / Bearer Token (opsiyonel)") },
-                                    singleLine = true,
-                                    visualTransformation = PasswordVisualTransformation(),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        },
-                        confirmButton = {
-                            Button(
-                                enabled = nameInput.isNotBlank() && (urlInput.trim().startsWith("http://") || urlInput.trim().startsWith("https://")),
-                                onClick = {
-                                    val cfg = McpServerConfig(
-                                        id = java.util.UUID.randomUUID().toString().take(8),
-                                        name = nameInput.trim(),
-                                        url = urlInput.trim(),
-                                        apiKey = keyInput.trim(),
-                                        enabled = true,
-                                    )
-                                    vm.saveMcpServers(servers + cfg)
-                                    showAddMcp = false
-                                },
-                            ) { Text("Ekle") }
-                        },
-                        dismissButton = { TextButton(onClick = { showAddMcp = false }) { Text("İptal") } },
-                    )
-                }
-            }
-            SettingsCard("GitHub Bağlantısı", Icons.Default.Hub) {
-                var tokenInput by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
-                var showGhToken by remember { mutableStateOf(false) }
-                Text(
-                    "GitHub hesabınıza bağlanıp hem herkese açık hem de özel (private) depolarınızı klonlamak, çekmek ve push yapmak için " +
-                        "aşağıdan 'repo' izinli token oluşturup yapıştırın. Token Android Keystore'da şifreli saklanır.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = tokenInput,
-                    onValueChange = {
-                        tokenInput = it
-                        vm.update { s -> s.copy(githubToken = it.trim()) }
-                    },
-                    label = { Text("GitHub Personal Access Token") },
-                    placeholder = { Text("ghp_… veya github_pat_…") },
-                    singleLine = true,
-                    visualTransformation = if (showGhToken) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showGhToken = !showGhToken }) {
-                            Icon(if (showGhToken) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null)
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(
-                        enabled = !vm.githubTesting && tokenInput.isNotBlank(),
-                        onClick = { vm.testGitHubConnection(tokenInput.trim()) },
-                    ) { Text(if (vm.githubTesting) "Sınanıyor…" else "Bağlantıyı sına") }
-                    TextButton(onClick = {
-                        runCatching {
-                            context.startActivity(
-                                Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("https://github.com/settings/tokens/new?scopes=repo,workflow&description=Kutu+Android"),
-                                ),
-                            )
-                        }
-                    }) { Text("Token oluştur (repo + CI)") }
-                    if (settings.githubToken.isNotBlank()) {
-                        TextButton(onClick = { tokenInput = ""; vm.disconnectGitHub() }) { Text("Çıkış") }
-                    }
-                }
-                val ghStatus = vm.githubStatus
-                when {
-                    !ghStatus.isNullOrBlank() -> Text(
-                        ghStatus,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (ghStatus.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    )
-                    settings.githubUser.isNotBlank() && settings.githubToken.isNotBlank() -> Text(
-                        "Bağlı hesap: @${settings.githubUser} (özel + açık depolar)",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            SettingsCard("Termux & Yerel Derleme (SDK)", Icons.Default.Terminal) {
-                val clipboard = LocalClipboardManager.current
-                var termuxUrlInput by remember(settings.termuxUrl) { mutableStateOf(settings.termuxUrl) }
-                var showTermuxToken by remember { mutableStateOf(false) }
-                var copiedStep by remember { mutableStateOf<String?>(null) }
-                var runCmdGranted by remember { mutableStateOf(TermuxBridge.hasRunCommandPermission(context)) }
-                val termuxInstalled = remember { TermuxBridge.isTermuxInstalled(context) }
-                val termuxPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-                    runCmdGranted = granted || TermuxBridge.hasRunCommandPermission(context)
-                }
-
-                Text(
-                    "Telefonda doğrudan Gradle/APK derlemek, Python/Node/Git veya Android SDK çalıştırmak için Termux köprüsünü etkinleştirin. " +
-                        "Otomatik başlatma izni verildiğinde ajan ihtiyaç duyarsa Termux köprüsünü kendisi uyandırır ve eksik paketleri (pkg/pip/npm/sdkmanager) kurabilir.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ToggleRow("Termux yerel derleme köprüsünü etkinleştir", settings.termuxEnabled) { v ->
-                    vm.update { it.copy(termuxEnabled = v) }
-                }
-                if (termuxInstalled) {
-                    Text(
-                        if (runCmdGranted) "Otomatik uyandırma izni: açık (ajan gerektiğinde köprüyü kendisi başlatır)."
-                        else "Otomatik uyandırma izni: kapalı (köprü kapalıyken ajanın kendisinin başlatabilmesi için aşağıdan izin verin).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (runCmdGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (!runCmdGranted) {
-                        OutlinedButton(onClick = { termuxPermLauncher.launch(TermuxBridge.PERMISSION_RUN_COMMAND) }) {
-                            Text("Otomatik başlatma izni ver")
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = termuxUrlInput,
-                    onValueChange = {
-                        termuxUrlInput = it
-                        vm.update { s -> s.copy(termuxUrl = it.trim()) }
-                    },
-                    label = { Text("Köprü adresi") },
-                    placeholder = { Text(TermuxBridge.DEFAULT_URL) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = settings.termuxToken,
-                    onValueChange = { v -> vm.update { it.copy(termuxToken = v.trim()) } },
-                    label = { Text("Güvenlik anahtarı (X-Kutu-Token)") },
-                    singleLine = true,
-                    visualTransformation = if (showTermuxToken) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        Row {
-                            IconButton(onClick = { showTermuxToken = !showTermuxToken }) {
-                                Icon(if (showTermuxToken) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = "Göster/gizle")
-                            }
-                            IconButton(onClick = { vm.regenerateTermuxToken() }) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Yeni anahtar oluştur")
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(
-                        enabled = !vm.termuxTesting && termuxUrlInput.isNotBlank(),
-                        onClick = { vm.testTermuxBridge(termuxUrlInput.trim(), settings.termuxToken) },
-                    ) { Text(if (vm.termuxTesting) "Sınanıyor…" else "Bağlantıyı sına") }
-                    TextButton(onClick = {
-                        val launch = context.packageManager.getLaunchIntentForPackage("com.termux")
-                        if (launch != null) {
-                            runCatching { context.startActivity(launch) }
-                        } else {
-                            runCatching {
-                                context.startActivity(
-                                    Intent(Intent.ACTION_VIEW, Uri.parse("https://f-droid.org/packages/com.termux/")),
-                                )
-                            }
-                        }
-                    }) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        androidx.compose.foundation.layout.Spacer(Modifier.size(4.dp))
-                        Text("Termux'u aç")
-                    }
-                }
-                vm.termuxStatus?.let { status ->
-                    Text(
-                        status,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (status.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    )
-                }
-                HorizontalDivider()
-                Text("Termux tek dokunuşla kurulum komutları", style = MaterialTheme.typography.labelLarge)
-                OutlinedButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(TermuxBridge.bridgeSetupCommand(settings.termuxToken)))
-                        copiedStep = "1. Köprü + otomatik uyandırma kurulum komutu kopyalandı. Termux'a yapıştırıp Enter'a basın."
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
-                    Text("1. Köprüyü & otomatik uyandırmayı kur", modifier = Modifier.weight(1f))
-                }
-                OutlinedButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(TermuxBridge.toolchainInstallCommand))
-                        copiedStep = "2. JDK 17 + Gradle + Python + Node + Git kurulum komutu kopyalandı."
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
-                    Text("2. JDK 17 + Gradle + Python + Node kur", modifier = Modifier.weight(1f))
-                }
-                OutlinedButton(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(TermuxBridge.androidSdkInstallCommand))
-                        copiedStep = "3. ARM64 Android SDK (Platform 35 + aapt2) kurulum komutu kopyalandı."
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    androidx.compose.foundation.layout.Spacer(Modifier.size(8.dp))
-                    Text("3. Android SDK (Platform 35 + ARM64 aapt2) kur", modifier = Modifier.weight(1f))
-                }
-                copiedStep?.let { msg ->
-                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-            }
-            SettingsCard("Kablosuz ADB (Cihazda Kur & Test Et)", Icons.Default.Adb) {
-                var adbTargetInput by remember(settings.adbTarget) { mutableStateOf(settings.adbTarget) }
-
-                Text(
-                    "Termux android-tools ve otomatik mDNS port bulma ile bilgisayar olmadan telefona doğrudan APK kurun, " +
-                        "canlı Logcat/crash okuyun, ekran görüntüsü alın ve UI testi yaptırın.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                ToggleRow(
-                    "Kablosuz ADB araçlarını etkinleştir",
-                    settings.adbEnabled,
-                    enabled = settings.termuxEnabled,
-                ) { v ->
-                    vm.update { it.copy(adbEnabled = v) }
-                }
-                if (!settings.termuxEnabled) {
-                    Text(
-                        "Önce yukarıdan Termux yerel derleme köprüsünü etkinleştirin.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                OutlinedTextField(
-                    value = adbTargetInput,
-                    onValueChange = {
-                        adbTargetInput = it
-                        vm.update { s -> s.copy(adbTarget = it.trim()) }
-                    },
-                    label = { Text("ADB adresi (opsiyonel — boşsa mDNS otomatik bulur)") },
-                    placeholder = { Text("127.0.0.1:41235 veya sadece port") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Button(
-                        onClick = { vm.autoConnectAdb() },
-                        enabled = !vm.adbBusy && settings.termuxEnabled,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text(if (vm.adbBusy) "Bağlanıyor…" else "Otomatik bul & bağlan")
-                    }
-                    OutlinedButton(
-                        onClick = { vm.connectAdb(adbTargetInput) },
-                        enabled = !vm.adbBusy && settings.termuxEnabled && adbTargetInput.isNotBlank(),
-                    ) {
-                        Text("Bağlan")
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            runCatching { context.startActivity(AdbBridge.developerOptionsIntent()) }
-                                .onFailure { vm.adbStatus = "Geliştirici Seçenekleri açılamadı; Ayarlar'dan manuel açın." }
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                        androidx.compose.foundation.layout.Spacer(Modifier.size(6.dp))
-                        Text("Geliştirici Seçenekleri")
-                    }
-                    OutlinedButton(
-                        onClick = { vm.adbShowPairing = !vm.adbShowPairing },
-                    ) {
-                        Text(if (vm.adbShowPairing) "Eşleştirmeyi gizle" else "İlk eşleştirme")
-                    }
-                }
-                if (vm.adbShowPairing) {
-                    HorizontalDivider()
-                    Text(
-                        "Android 11+ ilk eşleştirme (tek seferlik): Geliştirici Seçenekleri → Kablosuz Hata Ayıklama → " +
-                            "'Eşleştirme kodu ile cihaz eşle' ekranını bölünmüş ekranda açın; portu otomatik tarayıp 6 haneli kodu girin.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = vm.adbPairingHostPort,
-                            onValueChange = { vm.adbPairingHostPort = it },
-                            label = { Text("Eşleştirme portu") },
-                            placeholder = { Text("127.0.0.1:37421") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedButton(
-                            onClick = { vm.scanAdbPairingPorts() },
-                            enabled = !vm.adbBusy,
-                            modifier = Modifier.padding(top = 6.dp),
-                        ) {
-                            Text("Tara")
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = vm.adbPairingCode,
-                            onValueChange = { vm.adbPairingCode = it.filter { ch -> ch.isDigit() }.take(8) },
-                            label = { Text("6 haneli kod") },
-                            placeholder = { Text("123456") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Button(
-                            onClick = { vm.pairAdb(vm.adbPairingHostPort, vm.adbPairingCode) },
-                            enabled = !vm.adbBusy && settings.termuxEnabled && vm.adbPairingHostPort.isNotBlank() && vm.adbPairingCode.length >= 4,
-                            modifier = Modifier.padding(top = 6.dp),
-                        ) {
-                            Text("Eşleştir")
-                        }
-                    }
-                }
-                vm.adbStatus?.let { status ->
-                    Text(
-                        status,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (status.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            }
-            if (selectedTab == 2) {
-            SettingsCard("Hafıza", Icons.Default.Psychology) {
-                ToggleRow("Hafızayı sohbetlerde kullan", settings.memoryEnabled) { v -> vm.update { it.copy(memoryEnabled = v) } }
-                ToggleRow("Sohbetlerden otomatik öğren", settings.autoMemory, enabled = settings.memoryEnabled) { v -> vm.update { it.copy(autoMemory = v) } }
-                OutlinedButton(onClick = onOpenMemory) { Text("Kayıtlı hafızayı yönet") }
-            }
-            SettingsCard("Üretim", Icons.Default.Tune) {
-                LabeledSlider("Yaratıcılık (temperature)", "%.1f".format(settings.temperature), settings.temperature, 0f..1.5f, 14) { v ->
-                    vm.update { it.copy(temperature = (v * 10).roundToInt() / 10f) }
-                }
-
-                val maxTokenPresets = listOf(4096 to "4K", 8192 to "8K", 16384 to "16K", 32768 to "32K", 65536 to "64K")
-                Text(
-                    "Maksimum yanıt uzunluğu: ${settings.maxTokens} token",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    maxTokenPresets.forEach { (value, label) ->
-                        androidx.compose.material3.FilterChip(
-                            selected = settings.maxTokens == value,
-                            onClick = { vm.update { it.copy(maxTokens = value) } },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                LabeledSlider(
-                    "Özel yanıt uzunluğu",
-                    "${settings.maxTokens} token",
-                    settings.maxTokens.coerceIn(1024, 65536).toFloat(),
-                    1024f..65536f,
-                    62,
-                ) { v ->
-                    vm.update { it.copy(maxTokens = ((v / 1024f).roundToInt() * 1024).coerceIn(1024, 65536)) }
-                }
-
-                val ctxPresets = listOf(
-                    16_000 to "16K",
-                    32_000 to "32K",
-                    64_000 to "64K",
-                    128_000 to "128K",
-                    256_000 to "256K",
-                    512_000 to "512K",
-                    1_000_000 to "1M",
-                )
-                val ctxLabel = if (settings.contextTokens >= 1_000_000) "1M token"
-                else if (settings.contextTokens >= 1000) "${settings.contextTokens / 1000}K token"
-                else "${settings.contextTokens} token"
-                Text("Bağlam bütçesi: $ctxLabel", style = MaterialTheme.typography.bodyMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ctxPresets.forEach { (value, label) ->
-                        androidx.compose.material3.FilterChip(
-                            selected = settings.contextTokens == value,
-                            onClick = { vm.update { it.copy(contextTokens = value) } },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                Text(
-                    "Sohbet bu bütçeyi aşınca eski mesajlar otomatik özetlenir; yüksek bağlamlı modellerde 256K–1M seçebilirsiniz.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                val timeoutPresets = listOf(
-                    120 to "2 dk",
-                    300 to "5 dk",
-                    600 to "10 dk",
-                    1200 to "20 dk",
-                    0 to "Sınırsız",
-                )
-                val timeoutLabel = if (settings.responseTimeoutSec <= 0) "Sınırsız"
-                else "${settings.responseTimeoutSec / 60} dk (${settings.responseTimeoutSec} sn)"
-                Text("Yanıt zaman aşımı: $timeoutLabel", style = MaterialTheme.typography.bodyMedium)
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    timeoutPresets.forEach { (value, label) ->
-                        androidx.compose.material3.FilterChip(
-                            selected = settings.responseTimeoutSec == value,
-                            onClick = { vm.update { it.copy(responseTimeoutSec = value) } },
-                            label = { Text(label) },
-                        )
-                    }
-                }
-                Text(
-                    "Uzun düşünme sürecine sahip modeller (DeepSeek R1, QwQ, Nemotron vb.) için 10 dk, 20 dk veya Sınırsız önerilir.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            }
-            if (selectedTab == 0) {
-            SettingsCard("Sistem istemi", Icons.AutoMirrored.Filled.Notes) {
-                OutlinedTextField(
-                    value = systemPrompt,
-                    onValueChange = { systemPrompt = it; vm.update { s -> s.copy(systemPrompt = it) } },
-                    minLines = 4,
-                    maxLines = 10,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                TextButton(onClick = { vm.update { it.copy(systemPrompt = DEFAULT_SYSTEM_PROMPT) } }) { Text("Varsayılana döndür") }
-            }
-            }
-            if (selectedTab == 2) {
-            SettingsCard("Seslendirme", Icons.Default.RecordVoiceOver) {
-                Text(
-                    "Yanıtların altındaki hoparlör düğmesi yanıtı sesli okur. NVIDIA'nın yapay zekâ sesleri (Chatterbox, Magpie) " +
-                        "cihaz sesinden çok daha doğaldır. Hata olursa otomatik olarak cihaz sesine geçilir.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    val engines = listOf(TtsEngine.NVIDIA to "NVIDIA yapay zekâ", TtsEngine.DEVICE to "Cihaz sesi")
-                    engines.forEachIndexed { index, (engine, label) ->
-                        SegmentedButton(
-                            selected = settings.ttsEngine == engine,
-                            onClick = { vm.update { it.copy(ttsEngine = engine) } },
-                            shape = SegmentedButtonDefaults.itemShape(index, engines.size),
-                        ) { Text(label) }
-                    }
-                }
-                if (settings.ttsEngine == TtsEngine.NVIDIA) {
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        val models = TtsModel.entries
-                        models.forEachIndexed { index, model ->
-                            SegmentedButton(
-                                selected = settings.ttsModel == model,
-                                onClick = { vm.update { it.copy(ttsModel = model) } },
-                                shape = SegmentedButtonDefaults.itemShape(index, models.size),
-                            ) { Text(model.label) }
-                        }
-                    }
-                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Hangi dilde kaç ses var?", style = MaterialTheme.typography.labelLarge)
-                            Text(
-                                "• Türkçe (Chatterbox): tek erkek ses; konuşmacı seçilemez, ses klonlama da kapalı.\n" +
-                                    "• İngilizce, İspanyolca, Fransızca, Almanca, İtalyanca, Portekizce, Çince, Japonca, Korece, Arapça, Hintçe, Vietnamca (Magpie): " +
-                                    "10 konuşmacı arasından seçilir.\n" +
-                                    "• Türkçede farklı ses (örn. kadın sesi) istiyorsanız aşağıdaki “Türkçeyi cihaz sesiyle oku” seçeneğini açın.",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                    ToggleRow("Türkçeyi cihaz sesiyle oku (daha çok ses seçeneği)", settings.ttsTurkishOnDevice) { v -> vm.update { it.copy(ttsTurkishOnDevice = v) } }
-                    if (settings.ttsModel != TtsModel.CHATTERBOX) {
-                        Text("Magpie konuşmacısı (Türkçe dışındaki diller için)", style = MaterialTheme.typography.labelLarge)
-                        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MAGPIE_SPEAKERS.forEach { name ->
-                                androidx.compose.material3.FilterChip(
-                                    selected = settings.ttsVoice == name,
-                                    onClick = { vm.update { it.copy(ttsVoice = name) } },
-                                    label = { Text(name) },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                LabeledSlider("Konuşma hızı", "%.2fx".format(settings.ttsSpeed), settings.ttsSpeed, VoiceProcessor.MIN_SPEED..VoiceProcessor.MAX_SPEED, 29) { v ->
-                    vm.update { it.copy(ttsSpeed = (Math.round(v * 20) / 20f)) }
-                }
-                LabeledSlider("Ses tonu", if (settings.ttsPitch < 0.995f) "daha kalın" else if (settings.ttsPitch > 1.005f) "daha ince" else "normal", settings.ttsPitch, VoiceProcessor.MIN_PITCH..VoiceProcessor.MAX_PITCH, 13) { v ->
-                    vm.update { it.copy(ttsPitch = (Math.round(v * 20) / 20f)) }
-                }
-                if (settings.ttsSpeed != 1f || settings.ttsPitch != 1f) {
-                    TextButton(onClick = { vm.update { it.copy(ttsSpeed = 1f, ttsPitch = 1f) } }) { Text("Hız ve tonu sıfırla") }
-                }
-                Text(
-                    "Hız ve ton, hangi motor seçili olursa olsun uygulanır. Hız değişince sesin tonu bozulmaz.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                val usesDeviceVoice = settings.ttsEngine == TtsEngine.DEVICE || settings.ttsTurkishOnDevice
-                var showDeviceVoices by remember { mutableStateOf(false) }
-                if (usesDeviceVoice) {
-                    OutlinedButton(onClick = { vm.loadDeviceVoices(); showDeviceVoices = true }, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text("Cihaz sesi", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(settings.ttsDeviceVoice.ifBlank { "Varsayılan (değiştirmek için dokunun)" }, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
-                if (showDeviceVoices) {
-                    DeviceVoiceDialog(vm, settings.ttsDeviceVoice, onSelect = { name -> vm.update { it.copy(ttsDeviceVoice = name) } }, onDismiss = { vm.stopSpeaking(); showDeviceVoices = false })
-                }
-
-                val speaking by vm.speaking.collectAsStateWithLifecycle()
-                val preparing by vm.speakerPreparing.collectAsStateWithLifecycle()
-                val speakerError by vm.speakerError.collectAsStateWithLifecycle()
-                val canSpeak = settings.ttsEngine == TtsEngine.DEVICE || settings.apiKey.isNotBlank()
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(enabled = canSpeak, onClick = { vm.speakSample(-1, "Merhaba, ben Kutu. Bugün sana yardımcı olmak için buradayım.") }) {
-                        Text(if (speaking == -1L) (if (preparing) "Hazırlanıyor…" else "Durdur") else "Türkçe dene")
-                    }
-                    OutlinedButton(enabled = canSpeak, onClick = { vm.speakSample(-2, "Hello, I am Kutu. I am here to help you today.") }) {
-                        Text(if (speaking == -2L) (if (preparing) "Hazırlanıyor…" else "Durdur") else "İngilizce dene")
-                    }
-                }
-                speakerError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-            }
-            }
-            if (selectedTab == 3) {
-            SettingsCard("Arka planda çalışma", Icons.Default.BatterySaver) {
-                val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-                var resumes by remember { mutableStateOf(0) }
-                androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
-                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event -> if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) resumes++ }
-                    lifecycleOwner.lifecycle.addObserver(observer)
-                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-                }
-                val unrestricted = remember(resumes) {
-                    (context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).isIgnoringBatteryOptimizations(context.packageName)
-                }
-                Text(
-                    "Yanıt hazırlanırken başka uygulamaya geçseniz de üretim bildirimli bir servisle sürer ve bağlantı koparsa otomatik yeniden denenir. " +
-                        "Bazı telefonlar (Xiaomi, Samsung, Huawei…) pil tasarrufu için uygulamayı yine de durdurabilir; öyleyse Kutu'yu pil kısıtlamasından muaf tutun.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    if (unrestricted) "Pil kısıtlaması: yok (önerilen)" else "Pil kısıtlaması: açık",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (unrestricted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                )
-                if (!unrestricted) {
-                    OutlinedButton(onClick = {
-                        val intent = android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                        runCatching { context.startActivity(intent) }.onFailure {
-                            context.startActivity(
-                                android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                                    .setData(Uri.parse("package:" + context.packageName)),
-                            )
-                        }
-                    }) { Text("Pil ayarlarını aç") }
-                }
-            }
-            SettingsCard("Yedekleme", Icons.Default.Backup) {
-                Text(
-                    "Tüm sohbetleri, eklerini, hafızayı, kişilikleri ve şablonları tek bir ZIP dosyasına aktarın; " +
-                        "yeni telefonda içe aktarın. API anahtarı yedeğe dahil edilmez.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(enabled = !vm.backupBusy, onClick = {
+                SettingsPage.GENERATION -> GenerationSubPage(settings = settings, vm = vm)
+                SettingsPage.AGENT -> AgentSubPage(settings = settings, vm = vm)
+                SettingsPage.GITHUB -> GitHubSubPage(settings = settings, vm = vm)
+                SettingsPage.TERMUX -> TermuxSubPage(settings = settings, vm = vm)
+                SettingsPage.ADB -> AdbSubPage(settings = settings, vm = vm, onOpenTermux = { page = SettingsPage.TERMUX })
+                SettingsPage.MCP -> McpSubPage(settings = settings, vm = vm)
+                SettingsPage.VOICE -> VoiceSubPage(settings = settings, vm = vm)
+                SettingsPage.DATA -> DataSubPage(
+                    vm = vm,
+                    onExport = {
                         exportLauncher.launch("kutu-yedek-" + java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date()) + ".zip")
-                    }) { Text("Dışa aktar") }
-                    OutlinedButton(enabled = !vm.backupBusy, onClick = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }) {
-                        Text("İçe aktar")
-                    }
-                }
-                if (vm.backupBusy) Text("İşleniyor…", style = MaterialTheme.typography.bodySmall)
-                vm.backupStatus?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = if (it.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
-            }
-            SettingsCard("Depolama ve temizlik", Icons.Default.CleaningServices) {
-                val stats = vm.storageStats
-                val filesTotal = stats.attachmentBytes + stats.checkpointBytes
-                Text(
-                    "${stats.chatCount} sohbet · ${stats.messageCount} mesaj · ${formatStorageSize(filesTotal)} ek ve yedek",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    "Sohbetleri toplu temizleyebilir veya sahipsiz ek dosyaları ile geçici önbelleği silebilirsiniz. Sabitlenen sohbetler korunabilir.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        enabled = !vm.cleanupBusy && stats.chatCount > 0,
-                        onClick = { cleanConfirm = SettingsCleanConfirm.UNPINNED },
-                    ) { Text("Sabitlenmemişleri temizle") }
-                    OutlinedButton(
-                        enabled = !vm.cleanupBusy,
-                        onClick = { vm.cleanCacheAndOrphans() },
-                    ) { Text("Önbellek & sahipsizler") }
-                }
-                OutlinedButton(
-                    enabled = !vm.cleanupBusy && stats.chatCount > 0,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    onClick = { cleanConfirm = SettingsCleanConfirm.ALL },
-                ) { Text("Tüm sohbetleri sil") }
-                if (vm.cleanupBusy) Text("Temizleniyor…", style = MaterialTheme.typography.bodySmall)
-                vm.cleanupStatus?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (it.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            }
-            if (selectedTab == 0) {
-            SettingsCard("Görünüm", Icons.Default.Palette) {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    val items = listOf(ThemeMode.SYSTEM to "Sistem", ThemeMode.LIGHT to "Açık", ThemeMode.DARK to "Koyu")
-                    items.forEachIndexed { index, (mode, label) ->
-                        SegmentedButton(
-                            selected = settings.theme == mode,
-                            onClick = { vm.update { it.copy(theme = mode) } },
-                            shape = SegmentedButtonDefaults.itemShape(index, items.size),
-                        ) { Text(label) }
-                    }
-                }
-                ToggleRow("Renkleri duvar kâğıdından al (Android 12+)", settings.dynamicColor) { v -> vm.update { it.copy(dynamicColor = v) } }
-                Text(
-                    "API anahtarlarınız cihazda Android Keystore ile şifrelenerek saklanır ve yalnızca ilgili sağlayıcıya gönderilir.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
+                    },
+                    onImport = { importLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                    onConfirmClean = { cleanConfirm = it },
                 )
             }
-            }
-            }
+            Spacer(Modifier.size(16.dp))
         }
     }
 
@@ -1089,7 +242,7 @@ fun SettingsScreen(
             },
             onToggleFavorite = vm::toggleFavorite,
             onRefresh = vm::refreshModels,
-            onAddProvider = { picker = null },
+            onAddProvider = { picker = null; page = SettingsPage.PROVIDERS },
             onDismiss = { picker = null },
         )
     }
@@ -1113,6 +266,996 @@ fun SettingsScreen(
     }
 }
 
+// ---- Ana Düzenli Ayarlar Merkezi (Hub) ----
+
+@Composable
+private fun SettingsHubContent(
+    settings: AppSettings,
+    vm: SettingsViewModel,
+    onNavigate: (SettingsPage) -> Unit,
+    onPickDefaultModel: () -> Unit,
+    onPickMemoryModel: () -> Unit,
+    onOpenMemory: () -> Unit,
+) {
+    val context = LocalContext.current
+    val connectedCount = settings.configuredProviders.size
+    val mcpServers = remember(settings.mcpServersJson) { McpClient.parseConfigs(settings.mcpServersJson) }
+    val activeMcpCount = mcpServers.count { it.enabled }
+    val ctxShort = if (settings.contextTokens >= 1_000_000) "1M" else "${settings.contextTokens / 1000}K"
+    val timeoutShort = if (settings.responseTimeoutSec <= 0) "Sınırsız" else "${settings.responseTimeoutSec / 60} dk"
+    val stats = vm.storageStats
+    val filesTotal = stats.attachmentBytes + stats.checkpointBytes
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var resumes by remember { mutableStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) resumes++ }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val batteryUnrestricted = remember(resumes) {
+        (context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager)
+            .isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    // 1. Yapay Zeka & Modeller
+    SettingsGroup("YAPAY ZEKA & MODELLER") {
+        SettingsNavRow(
+            icon = Icons.Default.Hub,
+            title = "API Sağlayıcıları",
+            subtitle = if (connectedCount > 0) "$connectedCount sağlayıcı bağlı" else "Başlamak için API anahtarı ekleyin",
+            badgeText = if (connectedCount > 0) "$connectedCount bağlı" else "Gerekli",
+            badgeActive = connectedCount > 0,
+            onClick = { onNavigate(SettingsPage.PROVIDERS) },
+        )
+        GroupDivider()
+        SettingsNavRow(
+            icon = Icons.Default.SmartToy,
+            title = "Varsayılan Sohbet Modeli",
+            subtitle = "${Providers.name(settings.defaultProvider)} · ${settings.defaultModel.substringAfterLast('/')}",
+            onClick = onPickDefaultModel,
+        )
+        GroupDivider()
+        SettingsNavRow(
+            icon = Icons.AutoMirrored.Filled.Notes,
+            title = "Arka Plan Modeli",
+            subtitle = "Başlık & özet · ${settings.memoryModel.substringAfterLast('/')}",
+            onClick = onPickMemoryModel,
+        )
+        GroupDivider()
+        SettingsNavRow(
+            icon = Icons.Default.Tune,
+            title = "Üretim, Bağlam & Sistem İstemi",
+            subtitle = "Sıcaklık ${"%.1f".format(settings.temperature)} · $ctxShort bağlam · $timeoutShort",
+            onClick = { onNavigate(SettingsPage.GENERATION) },
+        )
+    }
+
+    // 2. Kodlama Ajanı & Araçlar
+    SettingsGroup("KODLAMA AJANI & ARAÇLAR") {
+        val stepLabel = if (settings.agentMaxSteps <= 0) "Sınırsız adım" else "${settings.agentMaxSteps} adım"
+        SettingsNavRow(
+            icon = Icons.Default.SmartToy,
+            title = "Ajan Davranışı & Doğrulama",
+            subtitle = buildString {
+                append(stepLabel)
+                if (settings.repoMapEnabled) append(" · Repo Haritası")
+                if (settings.autoVerifyEnabled) append(" · Oto-Doğrulama")
+            },
+            onClick = { onNavigate(SettingsPage.AGENT) },
+        )
+        GroupDivider()
+        SettingsNavRow(
+            icon = Icons.Default.Hub,
+            title = "GitHub Bağlantısı",
+            subtitle = if (settings.githubUser.isNotBlank() && settings.githubToken.isNotBlank()) {
+                "@${settings.githubUser} bağlı"
+            } else "Depo klonlama, PR ve Actions CI",
+            badgeText = if (settings.githubToken.isNotBlank()) "Bağlı" else "Kapalı",
+            badgeActive = settings.githubToken.isNotBlank(),
+            onClick = { onNavigate(SettingsPage.GITHUB) },
+        )
+        GroupDivider()
+        SettingsNavRow(
+            icon = Icons.Default.Terminal,
+            title = "Termux (Yerel Derleme)",
+            subtitle = "Gradle, Python, Node ve SDK komutları",
+            badgeText = if (settings.termuxEnabled) "Açık" else "Kapalı",
+            badgeActive = settings.termuxEnabled,
+            onClick = { onNavigate(SettingsPage.TERMUX) },
+        )
+        GroupDivider()
+        SettingsNavRow(
+            icon = Icons.Default.Adb,
+            title = "Kablosuz ADB",
+            subtitle = if (settings.adbEnabled && settings.adbTarget.isNotBlank()) {
+                "Son cihaz: ${settings.adbTarget}"
+            } else "APK kur, canlı Logcat & ekran görüntüsü",
+            badgeText = if (settings.termuxEnabled && settings.adbEnabled) "Açık" else "Kapalı",
+            badgeActive = settings.termuxEnabled && settings.adbEnabled,
+            onClick = { onNavigate(SettingsPage.ADB) },
+        )
+        GroupDivider()
+        SettingsNavRow(
+            icon = Icons.Default.Extension,
+            title = "MCP Sunucuları",
+            subtitle = "Harici doküman ve API araçları",
+            badgeText = if (activeMcpCount > 0) "$activeMcpCount aktif" else "Yok",
+            badgeActive = activeMcpCount > 0,
+            onClick = { onNavigate(SettingsPage.MCP) },
+        )
+    }
+
+    // 3. Görünüm, Hafıza & Ses
+    SettingsGroup("GÖRÜNÜM, HAFIZA & SES") {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                SettingsIconBadge(Icons.Default.Palette)
+                Text("Tema", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            }
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                val items = listOf(ThemeMode.SYSTEM to "Sistem", ThemeMode.LIGHT to "Açık", ThemeMode.DARK to "Koyu")
+                items.forEachIndexed { index, (mode, label) ->
+                    SegmentedButton(
+                        selected = settings.theme == mode,
+                        onClick = { vm.update { it.copy(theme = mode) } },
+                        shape = SegmentedButtonDefaults.itemShape(index, items.size),
+                    ) { Text(label) }
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                ToggleRow("Duvar kâğıdı renklerini kullan", settings.dynamicColor) { v ->
+                    vm.update { it.copy(dynamicColor = v) }
+                }
+            }
+        }
+        GroupDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenMemory)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            SettingsIconBadge(Icons.Default.Psychology, active = settings.memoryEnabled)
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Uzun Süreli Hafıza", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    if (settings.memoryEnabled) "Açık · Kayıtlı bilgileri yönetmek için dokunun" else "Kapalı",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = settings.memoryEnabled,
+                onCheckedChange = { v -> vm.update { it.copy(memoryEnabled = v) } },
+            )
+        }
+        GroupDivider()
+        SettingsNavRow(
+            icon = Icons.Default.RecordVoiceOver,
+            title = "Sesli Okuma (TTS)",
+            subtitle = if (settings.ttsEngine == TtsEngine.NVIDIA) "NVIDIA · ${settings.ttsVoice}" else "Cihaz sesi",
+            onClick = { onNavigate(SettingsPage.VOICE) },
+        )
+    }
+
+    // 4. Veri & Sistem
+    SettingsGroup("VERİ & SİSTEM") {
+        SettingsNavRow(
+            icon = Icons.Default.Backup,
+            title = "Yedekleme & Depolama Temizliği",
+            subtitle = "${stats.chatCount} sohbet · ${formatStorageSize(filesTotal)} ek ve yedek",
+            onClick = { onNavigate(SettingsPage.DATA) },
+        )
+        GroupDivider()
+        SettingsNavRow(
+            icon = Icons.Default.BatterySaver,
+            title = "Arka Plan Pil İzni",
+            subtitle = if (batteryUnrestricted) "Kısıtlama yok — uzun görevler kesilmez" else "Uzun düşünme/ajan görevleri için muaf tutun",
+            badgeText = if (batteryUnrestricted) "Hazır" else "Önerilen",
+            badgeActive = batteryUnrestricted,
+            onClick = {
+                val intent = Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                runCatching { context.startActivity(intent) }.onFailure {
+                    runCatching {
+                        context.startActivity(
+                            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                .setData(Uri.parse("package:" + context.packageName)),
+                        )
+                    }
+                }
+            },
+        )
+    }
+}
+
+// ---- Odaklı Alt Sayfalar ----
+
+@Composable
+private fun ProvidersSubPage(
+    settings: AppSettings,
+    modelsState: ModelsState,
+    onEditProvider: (String) -> Unit,
+) {
+    Text(
+        "Kullanmak istediğiniz sağlayıcılara API anahtarınızı ekleyin. Anahtarlar yalnızca cihazınızda Android Keystore ile şifreli saklanır.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    SettingsGroup(null) {
+        Providers.presets.forEachIndexed { idx, def ->
+            if (idx > 0) GroupDivider()
+            val connected = def.id in settings.configuredProviders
+            val count = modelsState.modelsOf(def.id).size
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onEditProvider(def.id) }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                ProviderDot(def.id, 12.dp)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(def.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        when {
+                            def.id in modelsState.loadingProviders -> "Bağlanıyor…"
+                            modelsState.errors[def.id] != null && connected -> "Hata: bağlantıyı sınayın"
+                            connected && count > 0 -> "Bağlı · $count model"
+                            connected -> "Anahtar girildi"
+                            else -> def.note
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (connected && modelsState.errors[def.id] == null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                    )
+                }
+                StatusBadge(if (connected) "Düzenle" else "Ekle", active = connected)
+            }
+        }
+    }
+    if (settings.unavailableModels.isNotEmpty()) {
+        Text(
+            "Hata veren ${settings.unavailableModels.size} model seçicide otomatik gizlendi.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun GenerationSubPage(settings: AppSettings, vm: SettingsViewModel) {
+    var systemPrompt by remember(settings.systemPrompt) { mutableStateOf(settings.systemPrompt) }
+
+    SettingsCard("Yanıt & Bağlam", Icons.Default.Tune) {
+        LabeledSlider("Yaratıcılık (temperature)", "%.1f".format(settings.temperature), settings.temperature, 0f..1.5f, 14) { v ->
+            vm.update { it.copy(temperature = (v * 10).roundToInt() / 10f) }
+        }
+
+        val maxTokenPresets = listOf(4096 to "4K", 8192 to "8K", 16384 to "16K", 32768 to "32K", 65536 to "64K")
+        Text("Maksimum yanıt uzunluğu: ${settings.maxTokens} token", style = MaterialTheme.typography.bodyMedium)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            maxTokenPresets.forEach { (value, label) ->
+                FilterChip(selected = settings.maxTokens == value, onClick = { vm.update { it.copy(maxTokens = value) } }, label = { Text(label) })
+            }
+        }
+
+        val ctxPresets = listOf(16_000 to "16K", 32_000 to "32K", 64_000 to "64K", 128_000 to "128K", 256_000 to "256K", 512_000 to "512K", 1_000_000 to "1M")
+        val ctxLabel = if (settings.contextTokens >= 1_000_000) "1M token" else "${settings.contextTokens / 1000}K token"
+        Text("Bağlam bütçesi: $ctxLabel", style = MaterialTheme.typography.bodyMedium)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ctxPresets.forEach { (value, label) ->
+                FilterChip(selected = settings.contextTokens == value, onClick = { vm.update { it.copy(contextTokens = value) } }, label = { Text(label) })
+            }
+        }
+
+        val timeoutPresets = listOf(120 to "2 dk", 300 to "5 dk", 600 to "10 dk", 1200 to "20 dk", 0 to "Sınırsız")
+        val timeoutLabel = if (settings.responseTimeoutSec <= 0) "Sınırsız" else "${settings.responseTimeoutSec / 60} dk"
+        Text("Yanıt zaman aşımı: $timeoutLabel", style = MaterialTheme.typography.bodyMedium)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            timeoutPresets.forEach { (value, label) ->
+                FilterChip(selected = settings.responseTimeoutSec == value, onClick = { vm.update { it.copy(responseTimeoutSec = value) } }, label = { Text(label) })
+            }
+        }
+    }
+
+    SettingsCard("Genel Sistem İstemi", Icons.AutoMirrored.Filled.Notes) {
+        OutlinedTextField(
+            value = systemPrompt,
+            onValueChange = { systemPrompt = it; vm.update { s -> s.copy(systemPrompt = it) } },
+            minLines = 4,
+            maxLines = 10,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { vm.update { it.copy(systemPrompt = DEFAULT_SYSTEM_PROMPT) } }) { Text("Varsayılana döndür") }
+            if (settings.unavailableModels.isNotEmpty()) {
+                TextButton(onClick = { vm.update { it.copy(unavailableModels = emptySet()) } }) {
+                    Text("Gizli modelleri sıfırla (${settings.unavailableModels.size})")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentSubPage(settings: AppSettings, vm: SettingsViewModel) {
+    val context = LocalContext.current
+
+    SettingsCard("Çalışma Kuralları", Icons.Default.SmartToy) {
+        ToggleRow("Yeni projelerde otonom mod (onay sormadan uygula)", settings.agentAutoApproveDefault) { v ->
+            vm.update { it.copy(agentAutoApproveDefault = v) }
+        }
+        ToggleRow("Otomatik Repo Haritası (dosya & sembol indeksi)", settings.repoMapEnabled) { v ->
+            vm.update { it.copy(repoMapEnabled = v) }
+        }
+        ToggleRow("Sohbetlerden otomatik hafıza öğren", settings.autoMemory, enabled = settings.memoryEnabled) { v ->
+            vm.update { it.copy(autoMemory = v) }
+        }
+        val stepPresets = listOf(20 to "20", 50 to "50", 100 to "100", 200 to "200", 0 to "Sınırsız")
+        Text(
+            "Maksimum ajan adımı: " + if (settings.agentMaxSteps <= 0) "Sınırsız (koruma: 500)" else "${settings.agentMaxSteps} adım",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            stepPresets.forEach { (value, label) ->
+                FilterChip(selected = settings.agentMaxSteps == value, onClick = { vm.update { it.copy(agentMaxSteps = value) } }, label = { Text(label) })
+            }
+        }
+    }
+
+    SettingsCard("Otomatik Doğrulama (Auto-Verify)", Icons.Default.Tune) {
+        ToggleRow("Kod düzenleyince test/derlemeyi otomatik çalıştır", settings.autoVerifyEnabled) { v ->
+            vm.update { it.copy(autoVerifyEnabled = v) }
+        }
+        if (settings.autoVerifyEnabled) {
+            var verifyCmdInput by remember(settings.autoVerifyCommand) { mutableStateOf(settings.autoVerifyCommand) }
+            OutlinedTextField(
+                value = verifyCmdInput,
+                onValueChange = { verifyCmdInput = it; vm.update { s -> s.copy(autoVerifyCommand = it.trim()) } },
+                label = { Text("Özel doğrulama komutu (opsiyonel)") },
+                placeholder = { Text("Boşsa otomatik: Gradle / npm / pytest / cargo / go") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "Hata çıkarsa ajan derleme çıktısını okuyup kendini en fazla 2 tur otomatik düzeltir.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    val allFilesGranted = remember(settings) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
+        } else true
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        SettingsCard("Depolama Erişimi", Icons.Default.Hub) {
+            Text(
+                if (allFilesGranted) "Tüm Dosyalara Erişim açık — harici proje klasörlerinde doğrudan yol ve shell desteklenir."
+                else "Harici klasörlerde doğrudan dosya yolu ve shell çalıştırmak için Tüm Dosyalara Erişim iznini açabilirsiniz.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (!allFilesGranted) {
+                OutlinedButton(onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")),
+                        )
+                    }
+                }) { Text("Tüm Dosyalara Erişim iznini aç") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GitHubSubPage(settings: AppSettings, vm: SettingsViewModel) {
+    val context = LocalContext.current
+    var tokenInput by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
+    var showGhToken by remember { mutableStateOf(false) }
+
+    SettingsCard("GitHub Hesabı", Icons.Default.Hub) {
+        Text(
+            "Özel ve açık depoları klonlamak, push/PR açmak ve GitHub Actions CI loglarını okumak için 'repo' + 'workflow' izinli token girin.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedTextField(
+            value = tokenInput,
+            onValueChange = { tokenInput = it; vm.update { s -> s.copy(githubToken = it.trim()) } },
+            label = { Text("GitHub Personal Access Token") },
+            placeholder = { Text("ghp_… veya github_pat_…") },
+            singleLine = true,
+            visualTransformation = if (showGhToken) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = {
+                IconButton(onClick = { showGhToken = !showGhToken }) {
+                    Icon(if (showGhToken) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null)
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                enabled = !vm.githubTesting && tokenInput.isNotBlank(),
+                onClick = { vm.testGitHubConnection(tokenInput.trim()) },
+            ) { Text(if (vm.githubTesting) "Sınanıyor…" else "Bağlantıyı sına") }
+            OutlinedButton(onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/tokens/new?scopes=repo,workflow&description=Kutu+Android")),
+                    )
+                }
+            }) { Text("Token oluştur") }
+        }
+        if (settings.githubToken.isNotBlank()) {
+            TextButton(onClick = { tokenInput = ""; vm.disconnectGitHub() }) { Text("Hesaptan çıkış yap", color = MaterialTheme.colorScheme.error) }
+        }
+        val ghStatus = vm.githubStatus
+        when {
+            !ghStatus.isNullOrBlank() -> Text(
+                ghStatus,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (ghStatus.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            )
+            settings.githubUser.isNotBlank() && settings.githubToken.isNotBlank() -> Text(
+                "✓ Bağlı hesap: @${settings.githubUser}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TermuxSubPage(settings: AppSettings, vm: SettingsViewModel) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var termuxUrlInput by remember(settings.termuxUrl) { mutableStateOf(settings.termuxUrl) }
+    var showTermuxToken by remember { mutableStateOf(false) }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var copiedStep by remember { mutableStateOf<String?>(null) }
+    var runCmdGranted by remember { mutableStateOf(TermuxBridge.hasRunCommandPermission(context)) }
+    val termuxInstalled = remember { TermuxBridge.isTermuxInstalled(context) }
+    val termuxPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        runCmdGranted = granted || TermuxBridge.hasRunCommandPermission(context)
+    }
+
+    SettingsCard("Bağlantı & Durum", Icons.Default.Terminal) {
+        ToggleRow("Termux yerel derleme köprüsünü etkinleştir", settings.termuxEnabled) { v ->
+            vm.update { it.copy(termuxEnabled = v) }
+        }
+        if (!termuxInstalled) {
+            Text(
+                "Bu cihazda Termux bulunamadı. F-Droid veya GitHub Releases üzerinden Termux kurabilirsiniz.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        } else if (!runCmdGranted) {
+            OutlinedButton(onClick = { termuxPermLauncher.launch(TermuxBridge.PERMISSION_RUN_COMMAND) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Otomatik başlatma izni ver (RUN_COMMAND)")
+            }
+        } else {
+            Text(
+                "✓ Otomatik uyandırma izni aktif — ajan ihtiyaç duyduğunda köprüyü kendisi başlatır.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = !vm.termuxTesting && termuxUrlInput.isNotBlank(),
+                onClick = { vm.testTermuxBridge(termuxUrlInput.trim(), settings.termuxToken) },
+                modifier = Modifier.weight(1f),
+            ) { Text(if (vm.termuxTesting) "Sınanıyor…" else "Bağlantıyı sına") }
+            OutlinedButton(onClick = {
+                val launch = context.packageManager.getLaunchIntentForPackage(TermuxBridge.TERMUX_PACKAGE)
+                if (launch != null) runCatching { context.startActivity(launch) }
+                else vm.termuxStatus = "Hata: Termux uygulaması bulunamadı."
+            }) {
+                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(6.dp))
+                Text("Termux")
+            }
+        }
+        vm.termuxStatus?.let { st ->
+            Text(
+                st,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (st.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            )
+        }
+        TextButton(onClick = { showAdvanced = !showAdvanced }) {
+            Text(if (showAdvanced) "Adres ve token ayarlarını gizle" else "Adres ve token ayarları")
+        }
+        if (showAdvanced) {
+            OutlinedTextField(
+                value = termuxUrlInput,
+                onValueChange = { termuxUrlInput = it; vm.update { s -> s.copy(termuxUrl = it.trim()) } },
+                label = { Text("Köprü adresi") },
+                placeholder = { Text(TermuxBridge.DEFAULT_URL) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = settings.termuxToken,
+                onValueChange = {},
+                readOnly = true,
+                label = { Text("Güvenlik anahtarı") },
+                singleLine = true,
+                visualTransformation = if (showTermuxToken) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    Row {
+                        IconButton(onClick = { showTermuxToken = !showTermuxToken }) {
+                            Icon(if (showTermuxToken) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null)
+                        }
+                        IconButton(onClick = { vm.regenerateTermuxToken() }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Yenile")
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
+    SettingsCard("Tek Dokunuşla Kurulum Komutları", Icons.Default.ContentCopy) {
+        Text(
+            "Aşağıdaki komutu kopyalayıp Termux'a yapıştırın; 1. adım köprüyü kurmak için yeterlidir.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(
+            onClick = {
+                clipboard.setText(AnnotatedString(TermuxBridge.bridgeSetupCommand(settings.termuxToken)))
+                copiedStep = "1. Köprü kurulum komutu kopyalandı. Termux'a yapıştırıp Enter'a basın."
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("1. Köprüyü & otomatik uyandırmayı kur", modifier = Modifier.weight(1f))
+        }
+        OutlinedButton(
+            onClick = {
+                clipboard.setText(AnnotatedString(TermuxBridge.toolchainInstallCommand))
+                copiedStep = "2. JDK 17 + Gradle + Python + Node + Git komutu kopyalandı."
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("2. JDK 17 + Gradle + Python + Node kur", modifier = Modifier.weight(1f))
+        }
+        OutlinedButton(
+            onClick = {
+                clipboard.setText(AnnotatedString(TermuxBridge.androidSdkInstallCommand))
+                copiedStep = "3. ARM64 Android SDK (Platform 35) komutu kopyalandı."
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.size(8.dp))
+            Text("3. Android SDK (Platform 35 + aapt2) kur", modifier = Modifier.weight(1f))
+        }
+        copiedStep?.let { msg ->
+            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+@Composable
+private fun AdbSubPage(settings: AppSettings, vm: SettingsViewModel, onOpenTermux: () -> Unit) {
+    val context = LocalContext.current
+    var adbTargetInput by remember(settings.adbTarget) { mutableStateOf(settings.adbTarget) }
+
+    if (!settings.termuxEnabled) {
+        SettingsCard("Termux Gerekli", Icons.Default.Terminal) {
+            Text(
+                "Kablosuz ADB, Termux içindeki resmi `android-tools` paketini kullanır. Önce Termux köprüsünü etkinleştirin.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = onOpenTermux) { Text("Termux ayarlarına git") }
+        }
+    }
+
+    SettingsCard("Kablosuz ADB Bağlantısı", Icons.Default.Adb) {
+        ToggleRow("Kablosuz ADB araçlarını etkinleştir", settings.adbEnabled, enabled = settings.termuxEnabled) { v ->
+            vm.update { it.copy(adbEnabled = v) }
+        }
+        Button(
+            onClick = { vm.autoConnectAdb() },
+            enabled = !vm.adbBusy && settings.termuxEnabled,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (vm.adbBusy) "Bağlanıyor…" else "Otomatik bul & bağlan (mDNS)")
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = adbTargetInput,
+                onValueChange = { adbTargetInput = it; vm.update { s -> s.copy(adbTarget = it.trim()) } },
+                label = { Text("Manuel port (opsiyonel)") },
+                placeholder = { Text("127.0.0.1:41235") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = { vm.connectAdb(adbTargetInput) },
+                enabled = !vm.adbBusy && settings.termuxEnabled && adbTargetInput.isNotBlank(),
+                modifier = Modifier.padding(top = 6.dp),
+            ) { Text("Bağlan") }
+        }
+        vm.adbStatus?.let { status ->
+            Text(
+                status,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (status.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+
+    SettingsCard("İlk Eşleştirme (Tek Seferlik)", Icons.AutoMirrored.Filled.OpenInNew) {
+        Text(
+            "1) Geliştirici Seçenekleri → Kablosuz Hata Ayıklama → 'Eşleştirme kodu ile cihaz eşle' ekranını bölünmüş ekranda açın.\n" +
+                "2) Aşağıdan 'Tara'ya basın, 6 haneli kodu yazıp 'Eşleştir'e dokunun.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(
+            onClick = {
+                runCatching { context.startActivity(AdbBridge.developerOptionsIntent()) }
+                    .onFailure { vm.adbStatus = "Geliştirici Seçenekleri açılamadı; Ayarlar'dan manuel açın." }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.size(6.dp))
+            Text("Geliştirici Seçeneklerini aç")
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = vm.adbPairingHostPort,
+                onValueChange = { vm.adbPairingHostPort = it },
+                label = { Text("Eşleştirme portu") },
+                placeholder = { Text("127.0.0.1:37421") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            OutlinedButton(
+                onClick = { vm.scanAdbPairingPorts() },
+                enabled = !vm.adbBusy,
+                modifier = Modifier.padding(top = 6.dp),
+            ) { Text("Tara") }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = vm.adbPairingCode,
+                onValueChange = { vm.adbPairingCode = it.filter { ch -> ch.isDigit() }.take(8) },
+                label = { Text("6 haneli kod") },
+                placeholder = { Text("123456") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+            Button(
+                onClick = { vm.pairAdb(vm.adbPairingHostPort, vm.adbPairingCode) },
+                enabled = !vm.adbBusy && settings.termuxEnabled && vm.adbPairingHostPort.isNotBlank() && vm.adbPairingCode.length >= 4,
+                modifier = Modifier.padding(top = 6.dp),
+            ) { Text("Eşleştir") }
+        }
+    }
+}
+
+@Composable
+private fun McpSubPage(settings: AppSettings, vm: SettingsViewModel) {
+    val servers = remember(settings.mcpServersJson) { McpClient.parseConfigs(settings.mcpServersJson) }
+    var showAddMcp by remember { mutableStateOf(false) }
+
+    SettingsCard("Harici MCP Sunucuları", Icons.Default.Extension) {
+        Text(
+            "HTTP/SSE tabanlı MCP sunucularını ekleyerek ajana güncel kütüphane dokümanları (Context7) veya özel API araçları kazandırabilirsiniz.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (servers.isEmpty()) {
+            Text("Henüz MCP sunucusu eklenmedi.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            servers.forEach { srv ->
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(srv.name, style = MaterialTheme.typography.labelLarge)
+                                Text(srv.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Switch(
+                                checked = srv.enabled,
+                                onCheckedChange = { on -> vm.saveMcpServers(servers.map { if (it.id == srv.id) it.copy(enabled = on) else it }) },
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(enabled = vm.mcpTestingId == null, onClick = { vm.testMcpServer(srv) }) {
+                                Text(if (vm.mcpTestingId == srv.id) "Sınanıyor…" else "Araçları sına")
+                            }
+                            IconButton(onClick = { vm.saveMcpServers(servers.filterNot { it.id == srv.id }) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Sil", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { showAddMcp = true }) { Text("Sunucu ekle") }
+            if (servers.none { it.url.contains("context7", ignoreCase = true) }) {
+                OutlinedButton(onClick = { vm.saveMcpServers(servers + McpClient.PRESETS.first()) }) { Text("+ Context7 Ekle") }
+            }
+        }
+        vm.mcpStatus?.let { st ->
+            Text(st, style = MaterialTheme.typography.bodySmall, color = if (st.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+        }
+    }
+
+    if (showAddMcp) {
+        var nameInput by remember { mutableStateOf("") }
+        var urlInput by remember { mutableStateOf("") }
+        var keyInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddMcp = false },
+            title = { Text("MCP Sunucusu Ekle") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(value = nameInput, onValueChange = { nameInput = it }, label = { Text("Sunucu adı") }, placeholder = { Text("örn. Context7") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = urlInput, onValueChange = { urlInput = it }, label = { Text("MCP HTTP/SSE adresi") }, placeholder = { Text("https://mcp.context7.com/mcp") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = keyInput, onValueChange = { keyInput = it }, label = { Text("API Anahtarı / Bearer (opsiyonel)") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = nameInput.isNotBlank() && (urlInput.trim().startsWith("http://") || urlInput.trim().startsWith("https://")),
+                    onClick = {
+                        val cfg = McpServerConfig(id = java.util.UUID.randomUUID().toString().take(8), name = nameInput.trim(), url = urlInput.trim(), apiKey = keyInput.trim(), enabled = true)
+                        vm.saveMcpServers(servers + cfg)
+                        showAddMcp = false
+                    },
+                ) { Text("Ekle") }
+            },
+            dismissButton = { TextButton(onClick = { showAddMcp = false }) { Text("İptal") } },
+        )
+    }
+}
+
+@Composable
+private fun VoiceSubPage(settings: AppSettings, vm: SettingsViewModel) {
+    SettingsCard("Sesli Okuma Motoru", Icons.Default.RecordVoiceOver) {
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            val engines = listOf(TtsEngine.NVIDIA to "NVIDIA yapay zekâ", TtsEngine.DEVICE to "Cihaz sesi")
+            engines.forEachIndexed { index, (engine, label) ->
+                SegmentedButton(
+                    selected = settings.ttsEngine == engine,
+                    onClick = { vm.update { it.copy(ttsEngine = engine) } },
+                    shape = SegmentedButtonDefaults.itemShape(index, engines.size),
+                ) { Text(label) }
+            }
+        }
+        if (settings.ttsEngine == TtsEngine.NVIDIA) {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                val models = TtsModel.entries
+                models.forEachIndexed { index, model ->
+                    SegmentedButton(
+                        selected = settings.ttsModel == model,
+                        onClick = { vm.update { it.copy(ttsModel = model) } },
+                        shape = SegmentedButtonDefaults.itemShape(index, models.size),
+                    ) { Text(model.label) }
+                }
+            }
+            ToggleRow("Türkçeyi cihaz sesiyle oku (daha çok ses)", settings.ttsTurkishOnDevice) { v ->
+                vm.update { it.copy(ttsTurkishOnDevice = v) }
+            }
+            if (settings.ttsModel != TtsModel.CHATTERBOX) {
+                Text("Magpie konuşmacısı", style = MaterialTheme.typography.labelLarge)
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MAGPIE_SPEAKERS.forEach { name ->
+                        FilterChip(selected = settings.ttsVoice == name, onClick = { vm.update { it.copy(ttsVoice = name) } }, label = { Text(name) })
+                    }
+                }
+            }
+        }
+
+        LabeledSlider("Konuşma hızı", "%.2fx".format(settings.ttsSpeed), settings.ttsSpeed, VoiceProcessor.MIN_SPEED..VoiceProcessor.MAX_SPEED, 29) { v ->
+            vm.update { it.copy(ttsSpeed = (Math.round(v * 20) / 20f)) }
+        }
+        LabeledSlider("Ses tonu", if (settings.ttsPitch < 0.995f) "daha kalın" else if (settings.ttsPitch > 1.005f) "daha ince" else "normal", settings.ttsPitch, VoiceProcessor.MIN_PITCH..VoiceProcessor.MAX_PITCH, 13) { v ->
+            vm.update { it.copy(ttsPitch = (Math.round(v * 20) / 20f)) }
+        }
+        if (settings.ttsSpeed != 1f || settings.ttsPitch != 1f) {
+            TextButton(onClick = { vm.update { it.copy(ttsSpeed = 1f, ttsPitch = 1f) } }) { Text("Hız ve tonu sıfırla") }
+        }
+
+        val usesDeviceVoice = settings.ttsEngine == TtsEngine.DEVICE || settings.ttsTurkishOnDevice
+        var showDeviceVoices by remember { mutableStateOf(false) }
+        if (usesDeviceVoice) {
+            OutlinedButton(onClick = { vm.loadDeviceVoices(); showDeviceVoices = true }, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text("Cihaz sesi", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(settings.ttsDeviceVoice.ifBlank { "Varsayılan (seçmek için dokunun)" }, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+        if (showDeviceVoices) {
+            DeviceVoiceDialog(vm, settings.ttsDeviceVoice, onSelect = { name -> vm.update { it.copy(ttsDeviceVoice = name) } }, onDismiss = { vm.stopSpeaking(); showDeviceVoices = false })
+        }
+
+        val speaking by vm.speaking.collectAsStateWithLifecycle()
+        val preparing by vm.speakerPreparing.collectAsStateWithLifecycle()
+        val speakerError by vm.speakerError.collectAsStateWithLifecycle()
+        val canSpeak = settings.ttsEngine == TtsEngine.DEVICE || settings.apiKey.isNotBlank()
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = canSpeak, onClick = { vm.speakSample(-1, "Merhaba, ben Kutu. Bugün sana yardımcı olmak için buradayım.") }) {
+                Text(if (speaking == -1L) (if (preparing) "Hazırlanıyor…" else "Durdur") else "Türkçe dene")
+            }
+            OutlinedButton(enabled = canSpeak, onClick = { vm.speakSample(-2, "Hello, I am Kutu. I am here to help you today.") }) {
+                Text(if (speaking == -2L) (if (preparing) "Hazırlanıyor…" else "Durdur") else "İngilizce dene")
+            }
+        }
+        speakerError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+@Composable
+private fun DataSubPage(
+    vm: SettingsViewModel,
+    onExport: () -> Unit,
+    onImport: () -> Unit,
+    onConfirmClean: (SettingsCleanConfirm) -> Unit,
+) {
+    val stats = vm.storageStats
+    val filesTotal = stats.attachmentBytes + stats.checkpointBytes
+
+    SettingsCard("Yedekleme (ZIP)", Icons.Default.Backup) {
+        Text(
+            "Sohbetler, ekler, hafıza, kişilikler ve şablonlar tek bir ZIP dosyasına aktarılır (API anahtarları dahil edilmez).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = !vm.backupBusy, onClick = onExport) { Text("Dışa aktar") }
+            OutlinedButton(enabled = !vm.backupBusy, onClick = onImport) { Text("İçe aktar") }
+        }
+        if (vm.backupBusy) Text("İşleniyor…", style = MaterialTheme.typography.bodySmall)
+        vm.backupStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) }
+    }
+
+    SettingsCard("Depolama & Temizlik", Icons.Default.CleaningServices) {
+        Text(
+            "${stats.chatCount} sohbet · ${stats.messageCount} mesaj · ${formatStorageSize(filesTotal)} ek ve yedek",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+        )
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(enabled = !vm.cleanupBusy && stats.chatCount > 0, onClick = { onConfirmClean(SettingsCleanConfirm.UNPINNED) }) {
+                Text("Sabitlenmemişleri temizle")
+            }
+            OutlinedButton(enabled = !vm.cleanupBusy, onClick = { vm.cleanCacheAndOrphans() }) {
+                Text("Önbellek & sahipsizler")
+            }
+        }
+        OutlinedButton(
+            enabled = !vm.cleanupBusy && stats.chatCount > 0,
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            onClick = { onConfirmClean(SettingsCleanConfirm.ALL) },
+        ) { Text("Tüm sohbetleri sil") }
+        if (vm.cleanupBusy) Text("Temizleniyor…", style = MaterialTheme.typography.bodySmall)
+        vm.cleanupStatus?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = if (it.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+// ---- Ortak Modern Ayarlar Bileşenleri ----
+
+@Composable
+private fun SettingsGroup(title: String?, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (!title.isNullOrBlank()) {
+            Text(
+                title,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 6.dp),
+            )
+        }
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.fillMaxWidth(), content = content)
+        }
+    }
+}
+
+@Composable
+private fun GroupDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 58.dp, end = 16.dp),
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+    )
+}
+
+@Composable
+private fun SettingsIconBadge(icon: ImageVector, active: Boolean = true) {
+    Surface(
+        shape = CircleShape,
+        color = if (active) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else MaterialTheme.colorScheme.surfaceContainerHighest,
+        modifier = Modifier.size(34.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusBadge(text: String, active: Boolean) {
+    Surface(
+        shape = CircleShape,
+        color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun SettingsNavRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    badgeText: String? = null,
+    badgeActive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SettingsIconBadge(icon, active = badgeText == null || badgeActive)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (badgeText != null) {
+            StatusBadge(badgeText, active = badgeActive)
+        }
+        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+    }
+}
+
 /** Bir sağlayıcının anahtarını (ve özel sunucu için adresini) düzenler; bağlantıyı sınar. */
 @Composable
 private fun ProviderDialog(id: String, vm: SettingsViewModel, onDismiss: () -> Unit) {
@@ -1129,7 +1272,7 @@ private fun ProviderDialog(id: String, vm: SettingsViewModel, onDismiss: () -> U
     val loading = id in modelsState.loadingProviders
     val canTest = if (id == Providers.CUSTOM) settings.customBaseUrl.isNotBlank() else key.isNotBlank()
 
-    androidx.compose.material3.AlertDialog(
+    AlertDialog(
         onDismissRequest = onDismiss,
         title = { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { ProviderDot(id, 12.dp); Text(def.name) } },
         text = {
@@ -1146,7 +1289,7 @@ private fun ProviderDialog(id: String, vm: SettingsViewModel, onDismiss: () -> U
                     )
                     if (settings.customBaseUrl.startsWith("http://")) {
                         Text(
-                            "Bu adres şifresiz (http). Yalnızca kendi yerel ağınızdaki sunucular için kullanın; mesajlarınız ağda açık gider.",
+                            "Bu adres şifresiz (http). Yalnızca yerel ağdaki sunucular için kullanın.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
                         )
                     }
@@ -1189,18 +1332,17 @@ private fun ProviderDialog(id: String, vm: SettingsViewModel, onDismiss: () -> U
     )
 }
 
-/** Ayarlar ekranındaki bir bölüm: simgeli başlık + kart. */
 @Composable
-private fun SettingsCard(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+private fun SettingsCard(title: String, icon: ImageVector, content: @Composable ColumnScope.() -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = MaterialTheme.shapes.large,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                SettingsIconBadge(icon)
                 Text(title, style = MaterialTheme.typography.titleMedium)
             }
             content()
@@ -1209,24 +1351,9 @@ private fun SettingsCard(title: String, icon: androidx.compose.ui.graphics.vecto
 }
 
 @Composable
-private fun Section(title: String) {
-    Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-}
-
-@Composable
-private fun ModelField(label: String, value: String, onClick: () -> Unit) {
-    OutlinedButton(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(value.ifBlank { "Seçilmedi" }, style = MaterialTheme.typography.bodyMedium)
-        }
-    }
-}
-
-@Composable
 private fun ToggleRow(label: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Switch(checked = checked && enabled, onCheckedChange = onChange, enabled = enabled)
     }
 }
@@ -1243,7 +1370,7 @@ private fun LabeledSlider(
     Column {
         Row(modifier = Modifier.fillMaxWidth()) {
             Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            Text(valueText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+            Text(valueText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
         }
         Slider(value = value.coerceIn(range), onValueChange = onChange, valueRange = range, steps = steps)
     }
@@ -1254,14 +1381,14 @@ private fun DeviceVoiceDialog(vm: SettingsViewModel, selected: String, onSelect:
     val voices by vm.deviceVoices.collectAsStateWithLifecycle()
     var onlyTurkish by remember { mutableStateOf(true) }
     val shown = voices.filter { !onlyTurkish || it.language.startsWith("tr") }
-    androidx.compose.material3.AlertDialog(
+    AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Cihaz sesi seç") },
         text = {
             Column {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    androidx.compose.material3.FilterChip(selected = onlyTurkish, onClick = { onlyTurkish = true }, label = { Text("Türkçe") })
-                    androidx.compose.material3.FilterChip(selected = !onlyTurkish, onClick = { onlyTurkish = false }, label = { Text("Tüm diller") })
+                    FilterChip(selected = onlyTurkish, onClick = { onlyTurkish = true }, label = { Text("Türkçe") })
+                    FilterChip(selected = !onlyTurkish, onClick = { onlyTurkish = false }, label = { Text("Tüm diller") })
                 }
                 if (shown.isEmpty()) {
                     Text(
@@ -1271,10 +1398,10 @@ private fun DeviceVoiceDialog(vm: SettingsViewModel, selected: String, onSelect:
                         modifier = Modifier.padding(vertical = 12.dp),
                     )
                 }
-                androidx.compose.foundation.lazy.LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
                     itemsIndexed(shown, key = { _, v -> v.name }) { index, v ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            androidx.compose.material3.RadioButton(selected = v.name == selected, onClick = { onSelect(v.name) })
+                            RadioButton(selected = v.name == selected, onClick = { onSelect(v.name) })
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Ses ${index + 1} · " + java.util.Locale.forLanguageTag(v.language).displayName, style = MaterialTheme.typography.bodyMedium)
                                 Text(

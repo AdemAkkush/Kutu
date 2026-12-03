@@ -211,12 +211,112 @@ private fun formatDuration(ms: Long): String =
     if (ms < 1000) "$ms ms" else "%.1f sn".format(ms / 1000.0).replace('.', ',')
 
 @Composable
+fun PinnedAgentActionDock(
+    toolEvents: List<AgentToolRecord>,
+    pendingApproval: PendingApproval?,
+    pendingQuestion: PendingQuestion?,
+    pendingPlan: PendingPlan?,
+    onApproval: (ApprovalDecision) -> Unit,
+    onAnswerQuestion: (String) -> Unit,
+    onRespondPlan: (PlanDecision) -> Unit,
+) {
+    val activePlan = pendingPlan?.let { p ->
+        val rec = toolEvents.firstOrNull { it.id == p.toolCallId }
+            ?: AgentToolRecord(id = p.toolCallId, name = AgentTools.SUBMIT_PLAN, summary = p.plan.title, status = ToolStatus.AWAITING_APPROVAL)
+        rec to p
+    }
+    val activeQuestion = pendingQuestion?.let { q ->
+        val rec = toolEvents.firstOrNull { it.id == q.toolCallId }
+            ?: AgentToolRecord(id = q.toolCallId, name = AgentTools.ASK_USER, summary = q.question, status = ToolStatus.AWAITING_ANSWER)
+        rec to q
+    }
+    val activeApproval = pendingApproval?.let { a ->
+        val rec = toolEvents.firstOrNull { it.id == a.toolCallId }
+            ?: AgentToolRecord(id = a.toolCallId, name = a.toolName, summary = a.summary, diff = a.diff, status = ToolStatus.AWAITING_APPROVAL)
+        rec to a
+    }
+    val hasActive = activePlan != null || activeQuestion != null || activeApproval != null
+
+    AnimatedVisibility(
+        visible = hasActive,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            tonalElevation = 6.dp,
+            shadowElevation = 6.dp,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp)
+                .padding(top = 4.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                when {
+                    activeQuestion != null -> AskUserCard(
+                        record = activeQuestion.first,
+                        question = activeQuestion.second,
+                        onSubmit = onAnswerQuestion,
+                    )
+                    activePlan != null -> PlanApprovalCard(
+                        record = activePlan.first,
+                        plan = activePlan.second.plan,
+                        interactive = true,
+                        onRespond = onRespondPlan,
+                    )
+                    activeApproval != null -> ApprovalActionCard(
+                        record = activeApproval.first,
+                        approvalDetail = activeApproval.second.detail,
+                        onApproval = onApproval,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockedPendingPill(label: String, icon: ImageVector) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
 fun ToolCallList(
     events: List<AgentToolRecord>,
     pendingApproval: PendingApproval?,
     pendingQuestion: PendingQuestion? = null,
     pendingPlan: PendingPlan? = null,
     canUndo: Boolean,
+    dockHandlesInteractive: Boolean = false,
     onApproval: (ApprovalDecision) -> Unit,
     onAnswerQuestion: (String) -> Unit = {},
     onRespondPlan: (PlanDecision) -> Unit = {},
@@ -240,12 +340,16 @@ fun ToolCallList(
                     val awaitingPlan = record.name == AgentTools.SUBMIT_PLAN && pendingPlan?.toolCallId == record.id
                     val undoable = canUndo && record.status == ToolStatus.COMPLETED && record.checkpointId.isNotBlank()
                     when {
-                        awaitingPlan -> PlanApprovalCard(
-                            record = record,
-                            plan = pendingPlan!!.plan,
-                            interactive = true,
-                            onRespond = onRespondPlan,
-                        )
+                        awaitingPlan -> if (dockHandlesInteractive) {
+                            DockedPendingPill("Plan onayınız aşağıda bekleniyor · ${pendingPlan!!.plan.title}", Icons.AutoMirrored.Filled.FactCheck)
+                        } else {
+                            PlanApprovalCard(
+                                record = record,
+                                plan = pendingPlan!!.plan,
+                                interactive = true,
+                                onRespond = onRespondPlan,
+                            )
+                        }
                         categorizeTool(record.name) == ToolCategory.PLAN -> {
                             val parsed = remember(record.output) {
                                 runCatching { NvidiaApi.JSON.decodeFromString<PlanData>(record.output) }.getOrElse {
@@ -259,11 +363,15 @@ fun ToolCallList(
                                 onRespond = {},
                             )
                         }
-                        awaitingAnswer -> AskUserCard(
-                            record = record,
-                            question = pendingQuestion!!,
-                            onSubmit = onAnswerQuestion,
-                        )
+                        awaitingAnswer -> if (dockHandlesInteractive) {
+                            DockedPendingPill("Sorunuz aşağıda yanıt bekliyor · ${pendingQuestion!!.question}", Icons.AutoMirrored.Filled.HelpOutline)
+                        } else {
+                            AskUserCard(
+                                record = record,
+                                question = pendingQuestion!!,
+                                onSubmit = onAnswerQuestion,
+                            )
+                        }
                         categorizeTool(record.name) == ToolCategory.QUESTION -> AnsweredQuestionCard(
                             record = record,
                         )
@@ -276,11 +384,15 @@ fun ToolCallList(
                         categorizeTool(record.name) == ToolCategory.ADB_SHOT -> AdbScreenshotCard(
                             record = record,
                         )
-                        awaitingApproval -> ApprovalActionCard(
-                            record = record,
-                            approvalDetail = pendingApproval?.detail.orEmpty(),
-                            onApproval = onApproval,
-                        )
+                        awaitingApproval -> if (dockHandlesInteractive) {
+                            DockedPendingPill("İşlem onayınız aşağıda bekleniyor · ${record.summary}", Icons.Default.Shield)
+                        } else {
+                            ApprovalActionCard(
+                                record = record,
+                                approvalDetail = pendingApproval?.detail.orEmpty(),
+                                onApproval = onApproval,
+                            )
+                        }
                         categorizeTool(record.name) == ToolCategory.SUBAGENT -> SubagentToolCard(
                             record = record,
                         )
