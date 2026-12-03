@@ -125,13 +125,13 @@ class AdbBridgeTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = request.body.readUtf8()
                 return when {
-                    body.contains("command -v adb") -> {
-                        if (adbInstalled) execJson(0, "/data/data/com.termux/files/usr/bin/adb\nAndroid Debug Bridge version 1.0.41")
-                        else execJson(1, "", "not found")
-                    }
-                    body.contains("pkg install -y android-tools") -> {
+                    body.contains("libc++ android-tools") -> {
                         adbInstalled = true
                         execJson(0, "Android Debug Bridge version 1.0.41")
+                    }
+                    body.contains("\"adb version\"") -> {
+                        if (adbInstalled) execJson(0, "Android Debug Bridge version 1.0.41")
+                        else execJson(127, "", "adb: not found")
                     }
                     body.contains("adb connect '127.0.0.1:42555'") -> {
                         connected = true
@@ -160,6 +160,37 @@ class AdbBridgeTest {
     }
 
     @Test
+    fun ensureAdbInstalledSelfHealsLibcxxLinkerMismatch() = runBlocking {
+        var upgraded = false
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                return when {
+                    body.contains("libc++ android-tools") -> {
+                        upgraded = true
+                        execJson(0, "Setting up libc++...\nAndroid Debug Bridge version 1.0.41")
+                    }
+                    body.contains("\"adb version\"") -> {
+                        if (upgraded) execJson(0, "Android Debug Bridge version 1.0.41")
+                        else execJson(
+                            1,
+                            "",
+                            "CANNOT LINK EXECUTABLE \"adb\": cannot locate symbol \"_ZNSt6__ndk113__hash_memoryEPKvm\"",
+                        )
+                    }
+                    else -> execJson(0, "ok")
+                }
+            }
+        }
+
+        val adb = AdbBridge(termux = TermuxBridge(), cacheDir = temp.newFolder("cache_heal"))
+        val (ok, msg) = adb.ensureAdbInstalled(server.url("/").toString(), "tok")
+        assertTrue(ok)
+        assertTrue(upgraded)
+        assertTrue(msg.contains("Android Debug Bridge"))
+    }
+
+    @Test
     fun agentToolsExposeAndExecuteAdbTools() = runBlocking {
         val defs = AgentTools.definitions(includeTermux = true, includeAdb = true).map { it.function.name }.toSet()
         assertTrue(AgentTools.ADB_STATUS in defs)
@@ -173,7 +204,7 @@ class AdbBridgeTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = request.body.readUtf8()
                 return when {
-                    body.contains("command -v adb") -> execJson(0, "/usr/bin/adb\nAndroid Debug Bridge")
+                    body.contains("\"adb version\"") -> execJson(0, "Android Debug Bridge version 1.0.41")
                     body.contains("adb devices -l") -> execJson(0, "List of devices attached\n127.0.0.1:41000 device model:Galaxy\n")
                     body.contains("install -r -g") -> execJson(0, "Performing Streamed Install\nSuccess")
                     body.contains("monkey -p") -> execJson(0, "Events injected: 1")

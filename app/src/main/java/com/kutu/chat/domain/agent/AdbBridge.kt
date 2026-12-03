@@ -84,31 +84,66 @@ class AdbBridge(
         return discoverMdnsServices(SERVICE_TYPE_PAIRING, timeoutMs)
     }
 
-    /** Termux içinde `adb` ikilisinin varlığını kontrol eder; [autoInstall] açıksa `android-tools` paketini kurar. */
+    /**
+     * Termux içinde `adb` ikilisinin gerçekten çalışabildiğini doğrular (`adb version`);
+     * eksikse veya `libc++` sürüm uyuşmazlığı (`CANNOT LINK EXECUTABLE`) varsa
+     * [autoInstall] açıkken `libc++` ve `android-tools` paketlerini otomatik kurar/günceller.
+     */
     suspend fun ensureAdbInstalled(
         termuxUrl: String,
         termuxToken: String,
         autoInstall: Boolean = true,
     ): Pair<Boolean, String> {
-        val check = termux.exec(termuxUrl, termuxToken, "command -v adb && adb version | head -n 1", timeoutSec = 20)
-        if (check.exitCode == 0 && check.stdout.contains("adb")) {
-            return true to check.stdout.trim()
+        val check = termux.exec(termuxUrl, termuxToken, "adb version", timeoutSec = 20)
+        if (check.exitCode == 0 && check.stdout.contains("Android Debug Bridge", ignoreCase = true)) {
+            return true to check.stdout.trim().lines().firstOrNull().orEmpty()
         }
+        val checkCombined = listOf(check.stdout, check.stderr).filter { it.isNotBlank() }.joinToString("\n")
+        val isLinkerError = checkCombined.contains("CANNOT LINK EXECUTABLE", ignoreCase = true) ||
+            checkCombined.contains("cannot locate symbol", ignoreCase = true)
         if (!autoInstall) {
-            return false to "Termux'ta `adb` (android-tools) kurulu değil."
+            val reason = if (isLinkerError) {
+                "Termux'ta `adb` kütüphane sürüm uyuşmazlığı var (libc++ eski). Termux'ta `pkg upgrade -y` çalıştırın."
+            } else {
+                "Termux'ta `adb` (android-tools) kurulu değil."
+            }
+            return false to reason
         }
+
+        // 1. Hızlı onarım/kurulum: libc++ ve android-tools paketlerini güncel sürüme al.
         val install = termux.exec(
             termuxUrl,
             termuxToken,
-            "pkg update -y >/dev/null 2>&1; pkg install -y android-tools && adb version | head -n 1",
+            "DEBIAN_FRONTEND=noninteractive pkg update -y >/dev/null 2>&1; " +
+                "DEBIAN_FRONTEND=noninteractive apt-get install -y -o Dpkg::Options::=\"--force-confold\" libc++ android-tools && adb version",
             timeoutSec = 180,
         )
-        return if (install.exitCode == 0 && install.stdout.contains("Android Debug Bridge", ignoreCase = true)) {
-            true to "android-tools kuruldu: ${install.stdout.trim().lines().lastOrNull().orEmpty()}"
-        } else {
-            val err = (install.stderr.ifBlank { install.stdout }).trim().take(400)
-            false to "Termux'ta android-tools kurulamadı: $err"
+        if (install.exitCode == 0 && install.stdout.contains("Android Debug Bridge", ignoreCase = true)) {
+            val ver = install.stdout.lineSequence().firstOrNull { it.contains("Android Debug Bridge", ignoreCase = true) }.orEmpty().trim()
+            return true to "android-tools hazır: $ver"
         }
+
+        // 2. Hâlâ ortak kütüphane (abseil-cpp, protobuf, openssl vb.) bağlama hatası varsa tam paket yükseltmesi yap.
+        val installOut = listOf(install.stdout, install.stderr).filter { it.isNotBlank() }.joinToString("\n")
+        if (installOut.contains("CANNOT LINK EXECUTABLE", ignoreCase = true) ||
+            installOut.contains("cannot locate symbol", ignoreCase = true)
+        ) {
+            val upgrade = termux.exec(
+                termuxUrl,
+                termuxToken,
+                "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dpkg::Options::=\"--force-confold\" && adb version",
+                timeoutSec = 300,
+            )
+            if (upgrade.exitCode == 0 && upgrade.stdout.contains("Android Debug Bridge", ignoreCase = true)) {
+                val ver = upgrade.stdout.lineSequence().firstOrNull { it.contains("Android Debug Bridge", ignoreCase = true) }.orEmpty().trim()
+                return true to "Termux kütüphaneleri güncellendi, adb hazır: $ver"
+            }
+            val upErr = listOf(upgrade.stderr, upgrade.stdout).filter { it.isNotBlank() }.joinToString("\n").trim().take(350)
+            return false to "Termux kütüphane uyuşmazlığı otomatik giderilemedi. Termux'u açıp `pkg upgrade -y` çalıştırın. ($upErr)"
+        }
+
+        val err = (install.stderr.ifBlank { install.stdout }).trim().take(400)
+        return false to "Termux'ta android-tools kurulamadı: $err"
     }
 
     /** Android 11+ Kablosuz Hata Ayıklama eşleştirmesi (`adb pair host:port code`). */
