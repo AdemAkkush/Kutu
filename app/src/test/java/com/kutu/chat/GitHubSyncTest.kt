@@ -163,7 +163,7 @@ class GitHubSyncTest {
         assertTrue(sync.status(projectDir.absolutePath, backend).isClean)
     }
 
-    @Test fun pushRefusesWhenRemoteMovedAhead() = runTest {
+    @Test fun pushRefusesWhenRemoteMovedAheadAndAutoPullDisabled() = runTest {
         backend.writeFile("a.txt", "changed")
         sync.saveLink(
             sync.linkWorkspace(projectDir.absolutePath, "AdemAkkush", "Kutu", "main").copy(
@@ -174,20 +174,114 @@ class GitHubSyncTest {
         )
         server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/main","object":{"sha":"newer_remote_sha"}}"""))
         try {
-            sync.push(projectDir.absolutePath, backend, "ghp_secret", "Should fail")
-            fail("Push should fail when remote moved ahead")
+            sync.push(projectDir.absolutePath, backend, "ghp_secret", "Should fail", autoPull = false)
+            fail("Push should fail when remote moved ahead and autoPull is false")
         } catch (e: GitHubException) {
             assertTrue(e.message.orEmpty().contains("Pull", ignoreCase = true))
         }
     }
 
-    @Test fun agentGitHubStatusToolReportsLocalChanges() = runTest {
+    @Test fun pushAutoPullsNonConflictingRemoteCommitsAndPreservesExecutableMode() = runTest {
+        val aOldSha = GitHubSyncManager.gitBlobSha1("old-a".toByteArray())
+        val remoteNewBytes = "from-remote\n".toByteArray()
+        val remoteNewSha = GitHubSyncManager.gitBlobSha1(remoteNewBytes)
+        backend.writeFile("a.txt", "old-a")
+        sync.saveLink(
+            sync.linkWorkspace(projectDir.absolutePath, "AdemAkkush", "Kutu", "main").copy(
+                commitSha = "c1",
+                treeSha = "t1",
+                fileShas = mapOf("a.txt" to aOldSha),
+            ),
+        )
+
+        // Yerelde a.txt düzenlendi ve çalıştırılabilir deploy.sh eklendi
+        backend.writeFile("a.txt", "local-a")
+        backend.writeFile("deploy.sh", "#!/bin/sh\necho hi\n")
+        val aLocalSha = GitHubSyncManager.gitBlobSha1("local-a".toByteArray())
+        val shSha = GitHubSyncManager.gitBlobSha1("#!/bin/sh\necho hi\n".toByteArray())
+
+        // 1) push -> getBranchSha (uzak c2'ye ilerlemiş)
+        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/main","object":{"sha":"c2"}}"""))
+        // 2) autoPull -> getBranchSha, getCommit(c2), getTree(t2), getBlob(remote.txt)
+        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/main","object":{"sha":"c2"}}"""))
+        server.enqueue(MockResponse().setBody("""{"sha":"c2","tree":{"sha":"t2"}}"""))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"sha":"t2","tree":[
+                    {"path":"a.txt","type":"blob","sha":"$aOldSha"},
+                    {"path":"remote.txt","type":"blob","sha":"$remoteNewSha"}
+                ]}""",
+            ),
+        )
+        server.enqueue(MockResponse().setBody("""{"sha":"$remoteNewSha","content":"${b64("from-remote\n")}","encoding":"base64"}"""))
+        // 3) push uploads added(deploy.sh) + modified(a.txt) -> createTree -> createCommit -> updateBranchRef
+        server.enqueue(MockResponse().setBody("""{"sha":"$shSha"}"""))
+        server.enqueue(MockResponse().setBody("""{"sha":"$aLocalSha"}"""))
+        server.enqueue(MockResponse().setBody("""{"sha":"t3"}"""))
+        server.enqueue(MockResponse().setBody("""{"sha":"c3","tree":{"sha":"t3"}}"""))
+        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/main","object":{"sha":"c3"}}"""))
+
+        val res = sync.push(projectDir.absolutePath, backend, "ghp_secret", "Sync and push", autoPull = true)
+        assertEquals("c3", res.commitSha)
+        assertEquals("https://github.com/AdemAkkush/Kutu/commit/c3", res.commitUrl)
+        assertEquals("from-remote\n", backend.readFile("remote.txt"))
+        assertEquals("local-a", backend.readFile("a.txt"))
+        assertTrue(sync.status(projectDir.absolutePath, backend).isClean)
+
+        // createTree isteğinde deploy.sh için 100755, a.txt için 100644 gönderildiğini doğrula
+        repeat(7) { server.takeRequest() } // getRef + pull(4) + 2 blobs
+        val treeBody = server.takeRequest().body.readUtf8()
+        assertTrue(treeBody.contains("\"path\":\"deploy.sh\""))
+        assertTrue(treeBody.contains("\"mode\":\"100755\""))
+        val commitBody = server.takeRequest().body.readUtf8()
+        assertTrue(commitBody.contains("\"parents\":[\"c2\"]"))
+    }
+
+    @Test fun pushAutoPullStopsCleanlyOnRealConflict() = runTest {
+        val aOldSha = GitHubSyncManager.gitBlobSha1("v1".toByteArray())
+        val aRemoteSha = GitHubSyncManager.gitBlobSha1("v2-remote".toByteArray())
+        backend.writeFile("a.txt", "v2-local")
+        sync.saveLink(
+            sync.linkWorkspace(projectDir.absolutePath, "AdemAkkush", "Kutu", "main").copy(
+                commitSha = "c1",
+                treeSha = "t1",
+                fileShas = mapOf("a.txt" to aOldSha),
+            ),
+        )
+
+        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/main","object":{"sha":"c2"}}"""))
+        server.enqueue(MockResponse().setBody("""{"ref":"refs/heads/main","object":{"sha":"c2"}}"""))
+        server.enqueue(MockResponse().setBody("""{"sha":"c2","tree":{"sha":"t2"}}"""))
+        server.enqueue(MockResponse().setBody("""{"sha":"t2","tree":[{"path":"a.txt","type":"blob","sha":"$aRemoteSha"}]}"""))
+
+        try {
+            sync.push(projectDir.absolutePath, backend, "ghp_secret", "Conflict push", autoPull = true)
+            fail("Push should fail on real conflict")
+        } catch (e: GitHubException) {
+            assertTrue(e.message.orEmpty().contains("a.txt"))
+            assertEquals("v2-local", backend.readFile("a.txt"))
+        }
+    }
+
+    @Test fun agentGitHubStatusToolReportsLocalChangesAndRemoteHead() = runTest {
         backend.writeFile("hello.kt", "fun main() {}")
         sync.saveLink(
             sync.linkWorkspace(projectDir.absolutePath, "AdemAkkush", "Kutu", "main").copy(
                 commitSha = "abc1234",
                 treeSha = "t1",
                 fileShas = emptyMap(),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """[
+                    {
+                        "sha":"def987654321",
+                        "html_url":"https://github.com/AdemAkkush/Kutu/commit/def987654321",
+                        "commit":{"message":"Yeni özellik eklendi\ndetay","author":{"name":"Adem","date":"2026-12-03T10:00:00Z"}},
+                        "author":{"login":"AdemAkkush"}
+                    }
+                ]""",
             ),
         )
         val exec = AgentToolExecutor(
@@ -204,6 +298,140 @@ class GitHubSyncTest {
         assertTrue(res.ok)
         assertTrue(res.modelOutput.contains("AdemAkkush/Kutu"))
         assertTrue(res.modelOutput.contains("+ hello.kt"))
+        assertTrue(res.modelOutput.contains("def9876"))
+        assertTrue(res.modelOutput.contains("UZAK DAL İLERİDE"))
+        assertTrue(res.modelOutput.contains("HAZIR"))
+        assertTrue(res.modelOutput.contains("Yeni özellik eklendi"))
+    }
+
+    @Test fun agentNewGitHubToolsInspectCommitsDiffBranchesCompareAndComment() = runTest {
+        sync.saveLink(
+            sync.linkWorkspace(projectDir.absolutePath, "AdemAkkush", "Kutu", "main").copy(
+                commitSha = "1111111aaaa",
+                treeSha = "t1",
+                fileShas = emptyMap(),
+            ),
+        )
+        val exec = AgentToolExecutor(
+            backend = backend,
+            checkpoints = checkpoints,
+            chatId = 1L,
+            workspaceUri = projectDir.absolutePath,
+            githubSync = sync,
+            githubToken = "ghp_test",
+        )
+
+        // 1) github_commits
+        server.enqueue(
+            MockResponse().setBody(
+                """[
+                    {"sha":"2222222bbbb","commit":{"message":"Fix bug","author":{"name":"Adem","date":"2026-12-03T12:00:00Z"}},"author":{"login":"AdemAkkush"}},
+                    {"sha":"1111111aaaa","commit":{"message":"Init","author":{"name":"Adem","date":"2026-12-02T12:00:00Z"}},"author":{"login":"AdemAkkush"}}
+                ]""",
+            ),
+        )
+        val commitsPrep = exec.prepare("c1", AgentTools.GITHUB_COMMITS, """{"limit":5}""")
+        assertFalse(commitsPrep.mutating)
+        val commitsRes = exec.execute(commitsPrep)
+        assertTrue(commitsRes.ok)
+        assertTrue(commitsRes.modelOutput.contains("2222222"))
+        assertTrue(commitsRes.modelOutput.contains("1111111 [yerel]"))
+
+        // 2) github_commit_diff
+        server.enqueue(
+            MockResponse().setBody(
+                """{
+                    "sha":"2222222bbbb",
+                    "html_url":"https://github.com/AdemAkkush/Kutu/commit/2222222bbbb",
+                    "commit":{"message":"Fix bug","author":{"name":"Adem","date":"2026-12-03T12:00:00Z"}},
+                    "author":{"login":"AdemAkkush"},
+                    "stats":{"additions":3,"deletions":1,"total":4},
+                    "files":[{"filename":"Main.kt","status":"modified","additions":3,"deletions":1,"patch":"@@ -1 +1 @@\n-old\n+new"}]
+                }""",
+            ),
+        )
+        val diffPrep = exec.prepare("c2", AgentTools.GITHUB_COMMIT_DIFF, """{"sha":"2222222bbbb"}""")
+        assertFalse(diffPrep.mutating)
+        val diffRes = exec.execute(diffPrep)
+        assertTrue(diffRes.ok)
+        assertTrue(diffRes.modelOutput.contains("Main.kt"))
+        assertTrue(diffRes.modelOutput.contains("+new"))
+
+        // 3) github_branches (list)
+        server.enqueue(
+            MockResponse().setBody(
+                """[
+                    {"name":"main","commit":{"sha":"2222222bbbb"}},
+                    {"name":"feature/ui","commit":{"sha":"3333333cccc"}}
+                ]""",
+            ),
+        )
+        val brPrep = exec.prepare("c3", AgentTools.GITHUB_BRANCHES, "{}")
+        assertFalse(brPrep.mutating)
+        val brRes = exec.execute(brPrep)
+        assertTrue(brRes.ok)
+        assertTrue(brRes.modelOutput.contains("main * (aktif)"))
+        assertTrue(brRes.modelOutput.contains("feature/ui"))
+
+        // 4) github_compare
+        server.enqueue(
+            MockResponse().setBody(
+                """{
+                    "status":"ahead",
+                    "ahead_by":1,
+                    "behind_by":0,
+                    "total_commits":1,
+                    "commits":[{"sha":"3333333cccc","commit":{"message":"UI polish"}}],
+                    "files":[{"filename":"Settings.kt","status":"modified","additions":12,"deletions":4}]
+                }""",
+            ),
+        )
+        val cmpPrep = exec.prepare("c4", AgentTools.GITHUB_COMPARE, """{"base":"main","head":"feature/ui"}""")
+        assertFalse(cmpPrep.mutating)
+        val cmpRes = exec.execute(cmpPrep)
+        assertTrue(cmpRes.ok)
+        assertTrue(cmpRes.modelOutput.contains("İleride: 1 commit"))
+        assertTrue(cmpRes.modelOutput.contains("Settings.kt"))
+
+        // 5) github_comment
+        server.enqueue(
+            MockResponse().setBody(
+                """{"id":99,"html_url":"https://github.com/AdemAkkush/Kutu/issues/42#issuecomment-99","body":"Bakıyorum"}""",
+            ),
+        )
+        val cmtPrep = exec.prepare("c5", AgentTools.GITHUB_COMMENT, """{"number":42,"body":"Bakıyorum"}""")
+        assertTrue(cmtPrep.mutating)
+        val cmtRes = exec.execute(cmtPrep)
+        assertTrue(cmtRes.ok)
+        assertTrue(cmtRes.modelOutput.contains("#42"))
+        assertTrue(cmtRes.modelOutput.contains("issuecomment-99"))
+    }
+
+    @Test fun agentSystemPromptExplainsGitHubPushCapabilityAndNoLocalGit() {
+        val promptWithToken = com.kutu.chat.domain.agent.AgentSystemPrompt.build(
+            workspaceName = "Kutu",
+            rootPath = "/storage/Kutu",
+            topEntries = listOf("app/", "build.gradle.kts"),
+            hasShell = true,
+            githubRepo = "AdemAkkush/Kutu",
+            githubBranch = "main",
+            hasGitHubToken = true,
+        )
+        assertTrue(promptWithToken.contains("No local `.git` folder"))
+        assertTrue(promptWithToken.contains("GitHub write access: ENABLED"))
+        assertTrue(promptWithToken.contains("github_commits"))
+        assertTrue(promptWithToken.contains("github_push"))
+
+        val promptReadOnly = com.kutu.chat.domain.agent.AgentSystemPrompt.build(
+            workspaceName = "Kutu",
+            rootPath = "/storage/Kutu",
+            topEntries = listOf("app/"),
+            hasShell = false,
+            githubRepo = "AdemAkkush/Kutu",
+            githubBranch = "main",
+            hasGitHubToken = false,
+        )
+        assertTrue(promptReadOnly.contains("GitHub write access: READ-ONLY"))
     }
 
     @Test fun verifyTokenCountsPrivateReposAndDetectsMissingRepoScope() = runTest {

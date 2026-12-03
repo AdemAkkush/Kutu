@@ -83,6 +83,11 @@ object AgentTools {
     const val GITHUB_ISSUES = "github_issues"
     const val GITHUB_CREATE_PR = "github_create_pr"
     const val GITHUB_CREATE_BRANCH = "github_create_branch"
+    const val GITHUB_BRANCHES = "github_branches"
+    const val GITHUB_COMMITS = "github_commits"
+    const val GITHUB_COMMIT_DIFF = "github_commit_diff"
+    const val GITHUB_COMPARE = "github_compare"
+    const val GITHUB_COMMENT = "github_comment"
     const val GITHUB_PR_DIFF = "github_pr_diff"
     const val GITHUB_DOWNLOAD_RELEASE = "github_download_release"
     const val LIST_SKILLS = "list_skills"
@@ -102,7 +107,7 @@ object AgentTools {
     val MUTATING_TOOLS = setOf(
         WRITE_FILE, EDIT_FILE, MULTI_EDIT, DELETE_FILE, MOVE_FILE,
         RUN_SHELL, TERMUX_RUN, TERMUX_BG_START, TERMUX_BG_STOP,
-        GITHUB_PULL, GITHUB_PUSH, GITHUB_RUN_WORKFLOW, GITHUB_CREATE_PR, GITHUB_CREATE_BRANCH,
+        GITHUB_PULL, GITHUB_PUSH, GITHUB_RUN_WORKFLOW, GITHUB_CREATE_PR, GITHUB_CREATE_BRANCH, GITHUB_COMMENT,
         INSTALL_SKILL, VERIFY_PROJECT,
         ADB_INSTALL, ADB_SHELL,
     )
@@ -110,7 +115,8 @@ object AgentTools {
     val READ_ONLY_SUBAGENT_TOOLS = setOf(
         LIST_DIR, READ_FILE, SEARCH_FILES, FIND_FILES, CODE_OUTLINE,
         WORKSPACE_DIFF, WEB_SEARCH, WEB_FETCH, LIST_SKILLS, LOAD_SKILL,
-        GITHUB_STATUS, GITHUB_CI_STATUS, GITHUB_CI_LOGS, GITHUB_ISSUES, GITHUB_PR_DIFF,
+        GITHUB_STATUS, GITHUB_COMMITS, GITHUB_COMMIT_DIFF, GITHUB_BRANCHES, GITHUB_COMPARE,
+        GITHUB_CI_STATUS, GITHUB_CI_LOGS, GITHUB_ISSUES, GITHUB_PR_DIFF,
         ADB_STATUS, ADB_LOGCAT, ADB_UI_TREE,
     )
 
@@ -164,6 +170,11 @@ object AgentTools {
         name == GITHUB_STATUS -> "GitHub durumu"
         name == GITHUB_PULL -> "GitHub'dan çek (Pull)"
         name == GITHUB_PUSH -> "GitHub'a gönder (Push)"
+        name == GITHUB_COMMITS -> "GitHub commit geçmişi"
+        name == GITHUB_COMMIT_DIFF -> "GitHub commit farkı"
+        name == GITHUB_BRANCHES -> "GitHub dalları"
+        name == GITHUB_COMPARE -> "GitHub dal/commit karşılaştır"
+        name == GITHUB_COMMENT -> "GitHub yorum gönder"
         name == GITHUB_CI_STATUS -> "GitHub Actions CI durumu"
         name == GITHUB_CI_LOGS -> "GitHub Actions hata günlüğü"
         name == GITHUB_RUN_WORKFLOW -> "GitHub Actions derleme başlat"
@@ -419,21 +430,53 @@ object AgentTools {
         if (includeGitHub) {
             add(ToolDefinition(function = ToolFunctionDef(
                 name = GITHUB_STATUS,
-                description = "List local added, modified, and deleted files relative to the linked GitHub branch.",
+                description = "Check linked GitHub repo status: local added/modified/deleted files, synced commit vs live remote HEAD, recent commits, and push token availability. Use instead of shell 'git status'.",
                 parameters = schema(emptyList(), emptyMap()),
             )))
             add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_COMMITS,
+                description = "List recent commits on the linked GitHub branch (or another branch/file path) with SHA, date, author, and message. Use instead of shell 'git log'.",
+                parameters = schema(emptyList(), mapOf(
+                    "branch" to prop("string", "Branch name or SHA (default: linked branch)."),
+                    "path" to prop("string", "Optional file/directory path to filter commit history."),
+                    "limit" to prop("integer", "Number of commits 1-50 (default: 15)."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_COMMIT_DIFF,
+                description = "Inspect a specific GitHub commit (or 'HEAD'): full commit message, stats, changed files, and unified diffs. Use instead of shell 'git show'.",
+                parameters = schema(emptyList(), mapOf(
+                    "sha" to prop("string", "Commit SHA or branch name (default: latest commit on linked branch)."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_BRANCHES,
+                description = "List all branches in the linked GitHub repository, or switch the workspace to an existing branch via switch_to.",
+                parameters = schema(emptyList(), mapOf(
+                    "switch_to" to prop("string", "Optional existing branch name to switch and pull into workspace."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_COMPARE,
+                description = "Compare two GitHub branches or commit SHAs (base...head) to see ahead/behind counts, commits, and changed files.",
+                parameters = schema(listOf("base"), mapOf(
+                    "base" to prop("string", "Base branch or commit SHA (e.g. 'main')."),
+                    "head" to prop("string", "Head branch or commit SHA (default: linked branch)."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
                 name = GITHUB_PULL,
-                description = "Pull latest remote changes from the linked GitHub branch.",
+                description = "Pull latest remote changes from the linked GitHub branch into the workspace.",
                 parameters = schema(emptyList(), mapOf(
                     "force" to prop("boolean", "Overwrite local conflicts if true (default: false)."),
                 )),
             )))
             add(ToolDefinition(function = ToolFunctionDef(
                 name = GITHUB_PUSH,
-                description = "Commit and push local workspace changes to the linked GitHub branch.",
+                description = "Commit and push all local workspace changes directly to GitHub via authenticated API (no local .git folder needed). Automatically pulls non-conflicting remote commits first.",
                 parameters = schema(listOf("commit_message"), mapOf(
                     "commit_message" to prop("string", "Concise Git commit message."),
+                    "auto_pull" to prop("boolean", "Auto-sync non-conflicting remote commits before pushing (default: true)."),
                 )),
             )))
             add(ToolDefinition(function = ToolFunctionDef(
@@ -441,6 +484,14 @@ object AgentTools {
                 description = "Create a new GitHub branch from the current branch HEAD and switch the workspace link to it.",
                 parameters = schema(listOf("branch_name"), mapOf(
                     "branch_name" to prop("string", "New branch name (e.g. 'feat/dark-mode')."),
+                )),
+            )))
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = GITHUB_COMMENT,
+                description = "Post a Markdown comment on a GitHub Issue or Pull Request.",
+                parameters = schema(listOf("number", "body"), mapOf(
+                    "number" to prop("integer", "Issue or Pull Request number."),
+                    "body" to prop("string", "Comment body in Markdown."),
                 )),
             )))
             add(ToolDefinition(function = ToolFunctionDef(
@@ -1309,6 +1360,74 @@ class AgentToolExecutor(
                         mutating = true, preError = preErr,
                     )
                 }
+                AgentTools.GITHUB_COMMITS -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val br = args.str("branch").ifBlank { link?.branch.orEmpty() }
+                    val path = args.str("path").trim()
+                    val preErr = if (link == null) "Bu çalışma alanı bir GitHub deposuna bağlı değil." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = br + if (path.isNotBlank()) " · $path" else "",
+                        detail = "GitHub commit geçmişi okunacak ($br)",
+                        mutating = false, preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_COMMIT_DIFF -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val sha = args.str("sha").trim().ifBlank { link?.branch.orEmpty().ifBlank { "HEAD" } }
+                    val preErr = if (link == null) "Bu çalışma alanı bir GitHub deposuna bağlı değil." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = sha.take(12),
+                        detail = "GitHub commit içeriği ve farkları okunacak: $sha",
+                        mutating = false, preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_BRANCHES -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val target = args.str("switch_to").trim()
+                    val preErr = if (link == null) "Bu çalışma alanı bir GitHub deposuna bağlı değil." else null
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = if (target.isBlank()) "Dalları listele" else "Dala geç: $target",
+                        detail = if (target.isBlank()) "Depodaki tüm GitHub dalları listelenecek" else "Çalışma alanı '$target' dalına geçirilip güncellenecek",
+                        mutating = target.isNotBlank(), preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_COMPARE -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val base = args.str("base").trim()
+                    val head = args.str("head").trim().ifBlank { link?.branch.orEmpty() }
+                    val preErr = when {
+                        link == null -> "Bu çalışma alanı bir GitHub deposuna bağlı değil."
+                        base.isBlank() -> "base dal veya commit SHA boş olamaz."
+                        else -> null
+                    }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "$base…$head",
+                        detail = "GitHub karşılaştırması: $base...$head",
+                        mutating = false, preError = preErr,
+                    )
+                }
+                AgentTools.GITHUB_COMMENT -> {
+                    val link = githubSync?.getLink(workspaceUri)
+                    val num = args.int("number", 0)
+                    val body = args.str("body").trim()
+                    val preErr = when {
+                        link == null -> "Bu çalışma alanı bir GitHub deposuna bağlı değil."
+                        githubToken.isBlank() -> "Yorum göndermek için GitHub token gerekir."
+                        num <= 0 -> "Geçerli bir issue/PR numarası (number) gerekir."
+                        body.isBlank() -> "Yorum metni (body) boş olamaz."
+                        else -> null
+                    }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = "#$num yorum",
+                        detail = "#$num üzerine yorum gönderilecek:\n${body.take(240)}",
+                        mutating = true, preError = preErr,
+                    )
+                }
                 else -> {
                     val mcpTool = mcpTools.firstOrNull { it.qualifiedName == name }
                     if (mcpTool != null) {
@@ -1364,6 +1483,11 @@ class AgentToolExecutor(
                 AgentTools.TERMUX_BG_LOGS -> execTermuxBgLogs(p.args)
                 AgentTools.TERMUX_BG_STOP -> execTermuxBgStop(p.args)
                 AgentTools.GITHUB_STATUS -> execGitHubStatus()
+                AgentTools.GITHUB_COMMITS -> execGitHubCommits(p.args)
+                AgentTools.GITHUB_COMMIT_DIFF -> execGitHubCommitDiff(p.args)
+                AgentTools.GITHUB_BRANCHES -> execGitHubBranches(p.args)
+                AgentTools.GITHUB_COMPARE -> execGitHubCompare(p.args)
+                AgentTools.GITHUB_COMMENT -> execGitHubComment(p.args)
                 AgentTools.GITHUB_PULL -> execGitHubPull(p.args)
                 AgentTools.GITHUB_PUSH -> execGitHubPush(p.args)
                 AgentTools.GITHUB_CREATE_BRANCH -> execGitHubCreateBranch(p.args)
@@ -1537,18 +1661,159 @@ class AgentToolExecutor(
     private suspend fun execGitHubStatus(): ToolExecutionResult {
         val sync = githubSync ?: return ToolExecutionResult(false, "GitHub senkronizasyonu etkin değil.", "GitHub etkin değil.")
         val st = sync.status(workspaceUri, backend)
+        val link = st.link
+        val remoteCommits = runCatching {
+            sync.api.listCommits(githubToken, link.owner, link.repo, branchOrSha = link.branch, limit = 5)
+        }.getOrDefault(emptyList())
+        val remoteHead = remoteCommits.firstOrNull()?.sha.orEmpty()
+        val remoteAhead = remoteHead.isNotBlank() && link.commitSha.isNotBlank() && remoteHead != link.commitSha
+
         val out = buildString {
-            append("Depo: ${st.link.fullName} · Dal: ${st.link.branch}")
-            if (st.link.shortSha.isNotBlank()) append(" @ ${st.link.shortSha}")
+            append("Depo: ${link.fullName} · Dal: ${link.branch}\n")
+            append("Yerel senkron SHA: ${link.shortSha.ifBlank { "(henüz senkronize edilmedi)" }}")
+            if (remoteHead.isNotBlank()) {
+                append(" · Uzak HEAD: ${remoteHead.take(7)}")
+                if (remoteAhead) append(" [UZAK DAL İLERİDE — github_pull veya github_commits önerilir]")
+                else append(" [güncel]")
+            }
             append('\n')
+            append("Push yetkisi: ").append(if (githubToken.isNotBlank()) "HAZIR (github_push ile doğrudan commit+push yapabilirsin)" else "Token yok (salt-okunur)").append('\n')
             if (st.isClean) {
-                append("Çalışma alanı temiz (yerel değişiklik yok).")
+                append("Yerel çalışma alanı temiz (bekleyen dosya değişikliği yok).\n")
             } else {
                 if (st.added.isNotEmpty()) append("Eklenen (${st.added.size}):\n").append(st.added.joinToString("\n") { "  + $it" }).append('\n')
                 if (st.modified.isNotEmpty()) append("Değişen (${st.modified.size}):\n").append(st.modified.joinToString("\n") { "  ~ $it" }).append('\n')
                 if (st.deleted.isNotEmpty()) append("Silinen (${st.deleted.size}):\n").append(st.deleted.joinToString("\n") { "  - $it" }).append('\n')
             }
+            if (remoteCommits.isNotEmpty()) {
+                append("\nSon commit'ler (${link.branch}):\n")
+                remoteCommits.forEach { c ->
+                    val firstLine = c.commit.message.lineSequence().firstOrNull().orEmpty().take(90)
+                    val author = c.author?.login?.ifBlank { null } ?: c.commit.author?.name.orEmpty()
+                    val date = c.commit.author?.date?.take(10).orEmpty()
+                    append("  • ${c.sha.take(7)} ($date · $author): $firstLine\n")
+                }
+            }
         }.trimEnd()
+        return ToolExecutionResult(true, out, out)
+    }
+
+    private suspend fun execGitHubCommits(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        val branch = args.str("branch").trim().ifBlank { link.branch }
+        val path = args.str("path").trim()
+        val limit = args.int("limit", 15).coerceIn(1, 50)
+        val commits = sync.api.listCommits(githubToken, link.owner, link.repo, branchOrSha = branch, path = path, limit = limit)
+        if (commits.isEmpty()) {
+            val msg = "${link.fullName} ($branch) üzerinde commit bulunamadı."
+            return ToolExecutionResult(true, msg, msg)
+        }
+        val out = buildString {
+            append("GitHub Commit Geçmişi — ${link.fullName} ($branch")
+            if (path.isNotBlank()) append(" · $path")
+            append(", son ${commits.size}):\n")
+            commits.forEach { c ->
+                val title = c.commit.message.lineSequence().firstOrNull().orEmpty().take(100)
+                val author = c.author?.login?.ifBlank { null } ?: c.commit.author?.name.orEmpty()
+                val date = c.commit.author?.date?.take(16)?.replace('T', ' ').orEmpty()
+                val syncedMark = if (c.sha == link.commitSha) " [yerel]" else ""
+                append("- ${c.sha.take(7)}$syncedMark · $date · $author: $title\n")
+            }
+        }.trimEnd()
+        return ToolExecutionResult(true, out, out.take(4000))
+    }
+
+    private suspend fun execGitHubCommitDiff(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        val rawSha = args.str("sha").trim()
+        val ref = if (rawSha.isBlank() || rawSha.equals("HEAD", ignoreCase = true)) link.branch else rawSha
+        val detail = sync.api.getCommitDetail(githubToken, link.owner, link.repo, ref)
+        val author = detail.author?.login?.ifBlank { null } ?: detail.commit.author?.name.orEmpty()
+        val date = detail.commit.author?.date?.take(16)?.replace('T', ' ').orEmpty()
+        val out = buildString {
+            append("Commit ${detail.sha.take(7)} · $author · $date\n")
+            append("${detail.commit.message.trim()}\n")
+            detail.stats?.let { append("İstatistik: +${it.additions} -${it.deletions} (${detail.files.size} dosya)\n") }
+            if (detail.htmlUrl.isNotBlank()) append("URL: ${detail.htmlUrl}\n")
+            append("\nDeğişen dosyalar:\n")
+            var patchBudget = 12_000
+            detail.files.forEach { f ->
+                append("• [${f.status}] ${f.filename} (+${f.additions} -${f.deletions})\n")
+                val patch = f.patch
+                if (!patch.isNullOrBlank() && patchBudget > 0) {
+                    val slice = patch.take(patchBudget.coerceAtMost(2500))
+                    append("```diff\n").append(slice).append("\n```\n")
+                    patchBudget -= slice.length
+                }
+            }
+        }.trimEnd()
+        return ToolExecutionResult(true, out.take(MAX_TOOL_MODEL_CHARS), out.take(5000))
+    }
+
+    private suspend fun execGitHubBranches(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        val switchTo = args.str("switch_to").trim()
+        if (switchTo.isNotBlank()) {
+            val res = sync.switchOrCreateBranch(
+                workspaceUri = workspaceUri,
+                backend = backend,
+                token = githubToken,
+                targetBranch = switchTo,
+                createNew = false,
+                chatId = chatId,
+                checkpoints = checkpoints,
+            )
+            val ok = res.conflicts.isEmpty()
+            val msg = "Dal değiştirildi → $switchTo\n${res.summary}"
+            return ToolExecutionResult(ok, msg, msg)
+        }
+        val branches = sync.api.listBranches(githubToken, link.owner, link.repo)
+        val out = buildString {
+            append("GitHub Dalları — ${link.fullName} (aktif: ${link.branch}):\n")
+            branches.forEach { b ->
+                val active = if (b.name == link.branch) " * (aktif)" else ""
+                append("- ${b.name}$active @ ${b.commit.sha.take(7)}\n")
+            }
+        }.trimEnd()
+        return ToolExecutionResult(true, out, out)
+    }
+
+    private suspend fun execGitHubCompare(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        val base = args.str("base").trim()
+        val head = args.str("head").trim().ifBlank { link.branch }
+        val cmp = sync.api.compareRefs(githubToken, link.owner, link.repo, base, head)
+        val out = buildString {
+            append("Karşılaştırma: $base...$head (${cmp.status})\n")
+            append("İleride: ${cmp.aheadBy} commit · Geride: ${cmp.behindBy} commit · Değişen dosya: ${cmp.files.size}\n")
+            if (cmp.commits.isNotEmpty()) {
+                append("\nCommit'ler:\n")
+                cmp.commits.take(25).forEach { c ->
+                    val title = c.commit.message.lineSequence().firstOrNull().orEmpty().take(90)
+                    append("  • ${c.sha.take(7)}: $title\n")
+                }
+            }
+            if (cmp.files.isNotEmpty()) {
+                append("\nDeğişen dosyalar:\n")
+                cmp.files.take(40).forEach { f ->
+                    append("  - [${f.status}] ${f.filename} (+${f.additions} -${f.deletions})\n")
+                }
+            }
+        }.trimEnd()
+        return ToolExecutionResult(true, out.take(MAX_TOOL_MODEL_CHARS), out.take(4500))
+    }
+
+    private suspend fun execGitHubComment(args: JsonObject): ToolExecutionResult {
+        val sync = githubSync ?: return ToolExecutionResult(false, "GitHub etkin değil.", "GitHub etkin değil.")
+        val link = sync.getLink(workspaceUri) ?: return ToolExecutionResult(false, "GitHub deposu bağlı değil.", "Bağlı değil.")
+        val number = args.int("number", 0)
+        val body = args.str("body").trim()
+        val res = sync.api.createIssueComment(githubToken, link.owner, link.repo, number, body)
+        val out = "Yorum gönderildi (#$number): ${res.htmlUrl}"
         return ToolExecutionResult(true, out, out)
     }
 
@@ -1568,7 +1833,16 @@ class AgentToolExecutor(
     private suspend fun execGitHubPush(args: JsonObject): ToolExecutionResult {
         val sync = githubSync ?: return ToolExecutionResult(false, "GitHub senkronizasyonu etkin değil.", "GitHub etkin değil.")
         val msg = args.str("commit_message").trim().ifBlank { "Kutu üzerinden güncelleme" }
-        val res = sync.push(workspaceUri, backend, githubToken, msg)
+        val autoPull = args.bool("auto_pull", true)
+        val res = sync.push(
+            workspaceUri = workspaceUri,
+            backend = backend,
+            token = githubToken,
+            commitMessage = msg,
+            autoPull = autoPull,
+            chatId = chatId,
+            checkpoints = checkpoints,
+        )
         return ToolExecutionResult(true, res.summary, res.summary)
     }
 
@@ -2188,6 +2462,7 @@ object AgentSystemPrompt {
         promptFallbackMode: Boolean = false,
         githubRepo: String = "",
         githubBranch: String = "",
+        hasGitHubToken: Boolean = false,
         hasTermux: Boolean = false,
         hasAdb: Boolean = false,
         projectRules: String = "",
@@ -2208,7 +2483,14 @@ object AgentSystemPrompt {
             append("- Wireless ADB (`adb_status`, `adb_install`, `adb_logcat`, `adb_screenshot`, `adb_ui_tree`, `adb_shell`): Enabled (auto-discovers port via mDNS & installs Termux `android-tools` if needed). You can install compiled APKs directly onto this phone, launch them, inspect live Logcat/crash traces, capture screenshots, read UI coordinates, and automate taps/inputs.\n")
         }
         if (githubRepo.isNotBlank()) {
-            append("- Linked GitHub repo: `$githubRepo` (branch: `$githubBranch`). Tools available: `github_status`, `github_pull`, `github_push`, `github_create_branch`, `github_ci_status`, `github_ci_logs`, `github_run_workflow`, `github_issues`, `github_create_pr`, `github_pr_diff`, `github_download_release`.\n")
+            append("- Linked GitHub repo: `$githubRepo` (branch: `$githubBranch`).\n")
+            append("  - **IMPORTANT (No local `.git` folder)**: This workspace syncs with GitHub via Kutu's built-in REST API tools — NEVER run `git status`, `git log`, `git diff`, or `git push` in shell/Termux for this workspace. ALWAYS use the `github_*` tools instead.\n")
+            if (hasGitHubToken) {
+                append("  - **GitHub write access: ENABLED (authenticated token is configured)** — you CAN directly commit & push changes with `github_push(commit_message=...)` (it auto-pulls non-conflicting remote commits first), create branches (`github_create_branch`), switch branches (`github_branches`), open PRs (`github_create_pr`), post issue/PR comments (`github_comment`), and dispatch workflows (`github_run_workflow`).\n")
+            } else {
+                append("  - **GitHub write access: READ-ONLY (no token configured)** — you can inspect commits, diffs, branches, issues, PRs, and CI; tell the user to add a GitHub token in Settings → GitHub if they want you to push.\n")
+            }
+            append("  - GitHub tools: `github_status` (local diffs + live remote HEAD + latest commits), `github_commits` (commit history), `github_commit_diff` (inspect any commit), `github_branches` (list/switch branches), `github_compare` (`base...head`), `github_pull`, `github_push`, `github_create_branch`, `github_ci_status`, `github_ci_logs`, `github_run_workflow`, `github_issues`, `github_create_pr`, `github_pr_diff`, `github_comment`, `github_download_release`.\n")
         }
         if (mcpServerNames.isNotEmpty()) {
             append("- Connected external MCP servers (`mcp__*` tools): ${mcpServerNames.joinToString(", ")}.\n")
@@ -2241,7 +2523,7 @@ object AgentSystemPrompt {
         append("3. **Plan complex work**: Call `todo_write` for multi-step tracking; in Plan Mode (or high-risk refactors) call `submit_plan` before writing code.\n")
         append("4. **Delegate heavy exploration/reviews**: Use `run_subagent(role=\"research\"|\"reviewer\", task=...)` to inspect large codebases, dissect logs, or review your diff without bloating main context.\n")
         append("5. **Edit surgically**: Use `edit_file` for a single replacement, `multi_edit` for multiple edits in one file, and `write_file` only for new or small files.\n")
-        append("6. **Verify & test on-device**: Use `workspace_diff` to inspect edits, `verify_project` / `termux_run` / `github_ci_logs` to confirm builds, and when ADB is enabled use `adb_install` + `adb_logcat` + `adb_screenshot`/`adb_ui_tree` to install, run, and diagnose crashes live on the device.\n")
+        append("6. **Verify & ship**: Use `workspace_diff` to inspect edits, `verify_project` / `termux_run` / `github_ci_logs` to confirm builds, `github_commits` / `github_commit_diff` / `github_push` for GitHub history & pushing (never shell `git`), and when ADB is enabled use `adb_install` + `adb_logcat` + `adb_screenshot`/`adb_ui_tree` to install, run, and diagnose crashes live on the device.\n")
         append("7. **Web, MCP & live preview**: Use `web_search` + `web_fetch` (or connected `mcp__*` tools) for up-to-date docs; use `preview_web` to display HTML/CSS/JS or `http://127.0.0.1:<port>`.\n")
         append("8. **Ask cleanly & remember**: Call `ask_user` for ambiguous choices; save durable build/architecture conventions via `project_memory` (`KUTU.md`).\n")
         append("9. If the user rejects an action, accept it politely and propose an alternative.\n")

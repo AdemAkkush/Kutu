@@ -64,9 +64,11 @@ data class PushResult(
     val modified: Int,
     val deleted: Int,
     val message: String,
+    val commitUrl: String = "",
 ) {
     val summary: String get() =
-        "Push başarılı ($branch @ ${commitSha.take(7)}): +$added ~$modified -$deleted dosya."
+        "Push başarılı ($branch @ ${commitSha.take(7)}): +$added ~$modified -$deleted dosya." +
+            if (commitUrl.isNotBlank()) "\n$commitUrl" else ""
 }
 
 /**
@@ -316,30 +318,47 @@ class GitHubSyncManager(
 
     /**
      * Yerel eklenen/değiştirilen/silinen dosyaları tek bir atomik Git commit'i olarak GitHub'a gönderir (push).
+     * [autoPull] açıkken uzak dalda çakışmayan yeni commit'ler varsa önce güvenli pull yapıp güncel HEAD üstüne push eder.
      */
     suspend fun push(
         workspaceUri: String,
         backend: WorkspaceBackend,
         token: String,
         commitMessage: String,
+        autoPull: Boolean = true,
+        chatId: Long = 0L,
+        checkpoints: CheckpointStore? = null,
     ): PushResult = withContext(Dispatchers.IO) {
         if (token.isBlank()) {
-            throw GitHubException("Push yapmak için Ayarlar'dan GitHub Personal Access Token eklemelisiniz.")
+            throw GitHubException("Push yapmak için Ayarlar → GitHub bölümünden Personal Access Token eklemelisiniz.")
         }
         val cleanMsg = commitMessage.trim().ifBlank { "Kutu üzerinden güncelleme" }
-        val st = status(workspaceUri, backend)
-        if (st.isClean) {
-            throw GitHubException("Gönderilecek yerel değişiklik yok.")
-        }
-        val link = st.link
+        var st = status(workspaceUri, backend)
+        var link = st.link
 
-        // Uzak dal ilerlemişse üzerine yazmayı önle.
-        val remoteHeadSha = api.getBranchSha(token, link.owner, link.repo, link.branch)
-        if (link.commitSha.isNotBlank() && remoteHeadSha != link.commitSha) {
-            throw GitHubException(
-                "Uzak dalda (${link.branch}) yeni commit'ler var (${remoteHeadSha.take(7)}). " +
-                    "Veri kaybını önlemek için önce 'Çek (Pull)' yapın.",
-            )
+        // Uzak dal ilerlemişse (veya ilk senkron SHA'sı yoksa) önce çakışmasız pull ile güncel HEAD'e hizalan.
+        var remoteHeadSha = api.getBranchSha(token, link.owner, link.repo, link.branch)
+        if ((link.commitSha.isNotBlank() && remoteHeadSha != link.commitSha) || link.fileShas.isEmpty()) {
+            if (autoPull) {
+                val pulled = pull(workspaceUri, backend, token, chatId = chatId, checkpoints = checkpoints, force = false)
+                if (pulled.conflicts.isNotEmpty()) {
+                    throw GitHubException(
+                        "Uzak dalda (${link.branch} @ ${remoteHeadSha.take(7)}) yerel değişikliklerinizle çakışan dosyalar var: " +
+                            "${pulled.conflicts.take(8).joinToString()}. Önce `github_pull` veya `github_commits` ile inceleyin.",
+                    )
+                }
+                st = status(workspaceUri, backend)
+                link = st.link
+                remoteHeadSha = link.commitSha.ifBlank { remoteHeadSha }
+            } else {
+                throw GitHubException(
+                    "Uzak dalda (${link.branch}) yeni commit'ler var (${remoteHeadSha.take(7)}). " +
+                        "Veri kaybını önlemek için önce 'Çek (Pull)' yapın.",
+                )
+            }
+        }
+        if (st.isClean) {
+            throw GitHubException("Gönderilecek yerel değişiklik yok (${link.branch} @ ${remoteHeadSha.take(7)} ile birebir güncel).")
         }
         val baseTreeSha = link.treeSha.ifBlank { api.getCommit(token, link.owner, link.repo, remoteHeadSha).tree.sha }
 
@@ -349,7 +368,9 @@ class GitHubSyncManager(
         for (path in st.added + st.modified) {
             val bytes = backend.readBytes(path, MAX_SYNC_FILE_BYTES)
             val blobSha = api.createBlob(token, link.owner, link.repo, bytes)
-            treeEntries.add(TreeUpdateEntry(path = path, sha = blobSha))
+            val isExec = path == "gradlew" || path.endsWith("/gradlew") || path.endsWith(".sh") ||
+                (backend.nativeDir?.let { File(it, path).canExecute() } == true)
+            treeEntries.add(TreeUpdateEntry(path = path, mode = if (isExec) "100755" else "100644", sha = blobSha))
             newFileShas[path] = blobSha
         }
         for (path in st.deleted) {
@@ -376,6 +397,7 @@ class GitHubSyncManager(
             modified = st.modified.size,
             deleted = st.deleted.size,
             message = cleanMsg,
+            commitUrl = "https://github.com/${link.owner}/${link.repo}/commit/$newCommitSha",
         )
     }
 

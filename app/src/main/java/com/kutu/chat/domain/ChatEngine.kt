@@ -796,6 +796,7 @@ class ChatEngine(
                     promptFallbackMode = promptFallback,
                     githubRepo = gitLink?.fullName.orEmpty(),
                     githubBranch = gitLink?.branch.orEmpty(),
+                    hasGitHubToken = liveSettings.githubToken.isNotBlank(),
                     hasTermux = hasTermux,
                     hasAdb = hasAdb,
                     projectRules = projectRules,

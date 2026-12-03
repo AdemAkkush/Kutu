@@ -194,6 +194,68 @@ data class GitHubReleaseAsset(
     @SerialName("content_type") val contentType: String = "",
 )
 
+@Serializable
+data class GitHubCommitAuthorInfo(
+    val name: String = "",
+    val email: String = "",
+    val date: String = "",
+)
+
+@Serializable
+data class GitHubCommitMeta(
+    val message: String = "",
+    val author: GitHubCommitAuthorInfo? = null,
+    val committer: GitHubCommitAuthorInfo? = null,
+)
+
+@Serializable
+data class GitHubCommitActor(
+    val login: String = "",
+)
+
+@Serializable
+data class GitHubCommitStats(
+    val total: Int = 0,
+    val additions: Int = 0,
+    val deletions: Int = 0,
+)
+
+@Serializable
+data class GitHubCommitListItem(
+    val sha: String = "",
+    val commit: GitHubCommitMeta = GitHubCommitMeta(),
+    val author: GitHubCommitActor? = null,
+    @SerialName("html_url") val htmlUrl: String = "",
+)
+
+@Serializable
+data class GitHubCommitDetail(
+    val sha: String = "",
+    val commit: GitHubCommitMeta = GitHubCommitMeta(),
+    val author: GitHubCommitActor? = null,
+    @SerialName("html_url") val htmlUrl: String = "",
+    val stats: GitHubCommitStats? = null,
+    val files: List<GitHubPrFile> = emptyList(),
+)
+
+@Serializable
+data class GitHubCompareResult(
+    val status: String = "",
+    @SerialName("ahead_by") val aheadBy: Int = 0,
+    @SerialName("behind_by") val behindBy: Int = 0,
+    @SerialName("total_commits") val totalCommits: Int = 0,
+    val commits: List<GitHubCommitListItem> = emptyList(),
+    val files: List<GitHubPrFile> = emptyList(),
+    @SerialName("html_url") val htmlUrl: String = "",
+)
+
+@Serializable
+data class GitHubCommentResult(
+    val id: Long = 0L,
+    @SerialName("html_url") val htmlUrl: String = "",
+    val body: String = "",
+)
+
 data class GitHubAuthInfo(
     val user: GitHubUser,
     val scopes: Set<String>,
@@ -483,6 +545,62 @@ class GitHubApi(
 
     suspend fun listPullRequestFiles(token: String, owner: String, repo: String, prNumber: Int): List<GitHubPrFile> {
         val raw = executeString(req("/repos/$owner/$repo/pulls/$prNumber/files?per_page=40", token).get().build())
+        return NvidiaApi.JSON.decodeFromString(raw)
+    }
+
+    suspend fun listCommits(
+        token: String,
+        owner: String,
+        repo: String,
+        branchOrSha: String = "",
+        path: String = "",
+        limit: Int = 15,
+    ): List<GitHubCommitListItem> {
+        val q = buildString {
+            append("per_page=").append(limit.coerceIn(1, 50))
+            if (branchOrSha.isNotBlank()) append("&sha=").append(java.net.URLEncoder.encode(branchOrSha.trim(), "UTF-8"))
+            if (path.isNotBlank()) append("&path=").append(java.net.URLEncoder.encode(path.trim(), "UTF-8"))
+        }
+        val raw = executeString(req("/repos/$owner/$repo/commits?$q", token).get().build())
+        return NvidiaApi.JSON.decodeFromString(raw)
+    }
+
+    suspend fun getCommitDetail(
+        token: String,
+        owner: String,
+        repo: String,
+        ref: String,
+    ): GitHubCommitDetail {
+        val raw = executeString(req("/repos/$owner/$repo/commits/${encodePath(ref.trim())}", token).get().build())
+        return NvidiaApi.JSON.decodeFromString(raw)
+    }
+
+    suspend fun compareRefs(
+        token: String,
+        owner: String,
+        repo: String,
+        base: String,
+        head: String,
+    ): GitHubCompareResult {
+        val spec = "${encodePath(base.trim())}...${encodePath(head.trim())}"
+        val raw = executeString(req("/repos/$owner/$repo/compare/$spec", token).get().build())
+        return NvidiaApi.JSON.decodeFromString(raw)
+    }
+
+    suspend fun createIssueComment(
+        token: String,
+        owner: String,
+        repo: String,
+        issueOrPrNumber: Int,
+        body: String,
+    ): GitHubCommentResult {
+        if (token.isBlank()) throw GitHubException("Yorum eklemek için GitHub token gerekir.")
+        val payload = buildJsonObject { put("body", body) }.toString()
+        val raw = executeString(
+            req("/repos/$owner/$repo/issues/$issueOrPrNumber/comments", token)
+                .post(payload.toRequestBody(JSON_MEDIA))
+                .build(),
+        )
         return NvidiaApi.JSON.decodeFromString(raw)
     }
 

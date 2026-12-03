@@ -163,6 +163,8 @@ private fun categorizeTool(name: String): ToolCategory = when {
     ) -> ToolCategory.TERMINAL
     name in setOf(
         AgentTools.GITHUB_STATUS, AgentTools.GITHUB_PULL, AgentTools.GITHUB_PUSH,
+        AgentTools.GITHUB_COMMITS, AgentTools.GITHUB_COMMIT_DIFF, AgentTools.GITHUB_BRANCHES,
+        AgentTools.GITHUB_COMPARE, AgentTools.GITHUB_COMMENT,
         AgentTools.GITHUB_CREATE_BRANCH, AgentTools.GITHUB_CI_STATUS, AgentTools.GITHUB_CI_LOGS,
         AgentTools.GITHUB_RUN_WORKFLOW, AgentTools.GITHUB_ISSUES, AgentTools.GITHUB_CREATE_PR,
         AgentTools.GITHUB_PR_DIFF, AgentTools.GITHUB_DOWNLOAD_RELEASE,
@@ -1863,7 +1865,10 @@ private fun toolIcon(name: String): ImageVector = when {
     name == AgentTools.GITHUB_STATUS -> Icons.Default.Hub
     name == AgentTools.GITHUB_PULL -> Icons.Default.CloudDownload
     name == AgentTools.GITHUB_PUSH -> Icons.Default.CloudUpload
-    name == AgentTools.GITHUB_CREATE_BRANCH -> Icons.Default.AccountTree
+    name == AgentTools.GITHUB_COMMITS -> Icons.AutoMirrored.Filled.ReceiptLong
+    name == AgentTools.GITHUB_COMMIT_DIFF || name == AgentTools.GITHUB_COMPARE -> Icons.Default.Difference
+    name == AgentTools.GITHUB_CREATE_BRANCH || name == AgentTools.GITHUB_BRANCHES -> Icons.Default.AccountTree
+    name == AgentTools.GITHUB_COMMENT -> Icons.AutoMirrored.Filled.Send
     name == AgentTools.GITHUB_CI_STATUS -> Icons.Default.CloudSync
     name == AgentTools.GITHUB_CI_LOGS -> Icons.AutoMirrored.Filled.ReceiptLong
     name == AgentTools.GITHUB_RUN_WORKFLOW -> Icons.Default.PlayArrow
