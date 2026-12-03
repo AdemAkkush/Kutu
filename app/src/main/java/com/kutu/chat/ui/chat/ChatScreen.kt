@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.speech.RecognizerIntent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +32,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -54,6 +56,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -77,6 +80,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -118,7 +122,6 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lightbulb
@@ -145,6 +148,9 @@ import com.kutu.chat.ui.workspace.GitHubSyncSheet
 import com.kutu.chat.ui.workspace.WorkspacePickerSheet
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 private data class Suggestion(val icon: ImageVector, val title: String, val prompt: String)
@@ -338,6 +344,8 @@ fun ChatScreen(
     LaunchedEffect(vm.searchQuery, vm.searchOpen) { matchIndex = (matches.size - 1).coerceAtLeast(0) }
     val focusId = matches.getOrNull(matchIndex.coerceIn(0, (matches.size - 1).coerceAtLeast(0)))
 
+    BackHandler(enabled = vm.searchOpen) { vm.closeSearch() }
+
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         topBar = {
@@ -417,6 +425,7 @@ fun ChatScreen(
                                     )
                                 }
                                 if (chat != null) {
+                                    HorizontalDivider()
                                     DropdownMenuItem(text = { Text("Sohbette ara") }, onClick = { showMenu = false; vm.searchOpen = true })
                                     DropdownMenuItem(text = { Text("Yeniden adlandır") }, onClick = { showMenu = false; showRename = true })
                                     DropdownMenuItem(text = { Text("Bu sohbet için sistem istemi") }, onClick = { showMenu = false; showSystemPrompt = true })
@@ -438,8 +447,12 @@ fun ChatScreen(
                                             onClick = { showMenu = false; showClearChat = true },
                                         )
                                     }
-                                    DropdownMenuItem(text = { Text("Sohbeti sil") }, onClick = { showMenu = false; showDelete = true })
+                                    DropdownMenuItem(
+                                        text = { Text("Sohbeti sil", color = MaterialTheme.colorScheme.error) },
+                                        onClick = { showMenu = false; showDelete = true },
+                                    )
                                 }
+                                HorizontalDivider()
                                 DropdownMenuItem(text = { Text("Beceriler (Skills)") }, onClick = { showMenu = false; onOpenSkills() })
                                 DropdownMenuItem(text = { Text("Kişiler ve şablonlar") }, onClick = { showMenu = false; onOpenPersonas() })
                                 DropdownMenuItem(text = { Text("Hafıza") }, onClick = { showMenu = false; onOpenMemory() })
@@ -485,7 +498,7 @@ fun ChatScreen(
                         onOpenSettings = onOpenSettings,
                         onOpenWorkspacePicker = { showWorkspacePicker = true },
                         onOpenExplorer = onOpenWorkspaceExplorer,
-                        onSuggestion = { vm.input = it },
+                        onSuggestion = vm::updateInput,
                         memoryOn = settings.memoryEnabled,
                         personas = personas,
                         selected = pendingPersona,
@@ -493,6 +506,7 @@ fun ChatScreen(
                         onManagePersonas = onOpenPersonas,
                     )
                     else -> MessageList(
+                        chatId = chat?.id,
                         messages = messages,
                         generation = generation,
                         isGenerating = isGenerating,
@@ -511,10 +525,44 @@ fun ChatScreen(
                     )
                 }
             }
+            if (activePlanMode && activeWorkspace != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.FactCheck,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        )
+                        Text(
+                            "Plan Modu açık — ajan önce plan sunup onay ister",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { vm.setPlanMode(false) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text("Kapat", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
             SlashAndMentionSuggestions(
                 input = vm.input,
                 workspaceFiles = if (activeWorkspace != null) vm.workspaceFiles else emptyList(),
-                onApply = { vm.input = it },
+                onApply = vm::updateInput,
             )
             InputBar(
                 vm = vm,
@@ -598,6 +646,7 @@ fun ChatScreen(
             state = modelsState,
             settings = settings,
             title = if (mode == PickerMode.COMPARE) "Hangi modelle yanıtlansın?" else "Model seç",
+            session = vm.session,
             onSelect = { ref ->
                 if (mode == PickerMode.COMPARE) vm.regenerateWith(ref) else vm.selectModel(ref)
                 pickerMode = null
@@ -755,7 +804,7 @@ private fun WorkspaceStrip(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
-                            Icons.Default.FactCheck,
+                            Icons.AutoMirrored.Filled.FactCheck,
                             contentDescription = "Plan modu",
                             modifier = Modifier.size(13.dp),
                             tint = if (planMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -911,9 +960,10 @@ private fun SearchBar(
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, FlowPreview::class)
 @Composable
 private fun MessageList(
+    chatId: Long?,
     messages: List<MessageEntity>,
     generation: Generation?,
     isGenerating: Boolean,
@@ -936,10 +986,46 @@ private fun MessageList(
     val scope = rememberCoroutineScope()
     // Son mesaj kullanıcınınsa (yanıt silinmiş ya da hiç gelmemişse) yanıt istemek için bir düğme gösterilir.
     val awaitingReply = !isGenerating && messages.lastOrNull()?.role == ROLE_USER
+    var restoredChatId by remember { mutableStateOf<Long?>(null) }
+    var previousSize by remember(chatId) { mutableIntStateOf(messages.size) }
 
-    // Yeni mesaj eklenince (gönderme / yanıt başlangıcı) en alta in.
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty() && focusId == null) listState.animateScrollToItem(0)
+    // Sohbet açıldığında kullanıcının o sohbette kaldığı kaydırma konumuna dön.
+    LaunchedEffect(chatId, messages.isNotEmpty()) {
+        if (chatId != null && messages.isNotEmpty() && restoredChatId != chatId) {
+            val saved = vm.session.getChatScroll(chatId)
+            val maxIndex = (reversed.size - 1 + if (awaitingReply) 1 else 0).coerceAtLeast(0)
+            if (saved.firstVisibleItemIndex > 0 || saved.firstVisibleItemScrollOffset > 0) {
+                listState.scrollToItem(
+                    saved.firstVisibleItemIndex.coerceAtMost(maxIndex),
+                    saved.firstVisibleItemScrollOffset,
+                )
+            } else {
+                listState.scrollToItem(0)
+            }
+            restoredChatId = chatId
+            previousSize = messages.size
+        }
+    }
+
+    // Kaydırma konumunu periyodik olarak sohbet bazında kaydet ("kaldığım yerden devam").
+    LaunchedEffect(chatId, listState) {
+        if (chatId == null) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .debounce(250)
+            .collect { (idx, off) ->
+                if (restoredChatId == chatId) {
+                    vm.session.saveChatScroll(chatId, idx, off)
+                }
+            }
+    }
+
+    // Aynı sohbette yeni mesaj eklenince (gönderme / yanıt başlangıcı) en alta in.
+    LaunchedEffect(chatId, messages.size) {
+        if (messages.size > previousSize && focusId == null && restoredChatId == chatId) {
+            listState.animateScrollToItem(0)
+        }
+        previousSize = messages.size
     }
     // Arama sonucuna git.
     LaunchedEffect(focusId) {
@@ -1229,8 +1315,8 @@ private fun InputBar(
                     }
                     TextField(
                         value = vm.input,
-                        onValueChange = { vm.input = it },
-                        placeholder = { Text(if (workspaceName != null) "$workspaceName üzerinde görev yaz…" else "Mesaj yaz…") },
+                        onValueChange = vm::updateInput,
+                        placeholder = { Text(if (workspaceName != null) "$workspaceName · görev, /komut veya @dosya…" else "Mesaj yaz…") },
                         maxLines = 8,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         colors = TextFieldDefaults.colors(

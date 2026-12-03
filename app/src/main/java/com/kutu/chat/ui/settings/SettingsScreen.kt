@@ -15,7 +15,7 @@ import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Notes
+import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Backup
@@ -121,6 +121,9 @@ fun SettingsScreen(
     var systemPrompt by remember(settings.systemPrompt) { mutableStateOf(settings.systemPrompt) }
     var editingProvider by remember { mutableStateOf<String?>(null) }
     var cleanConfirm by remember { mutableStateOf<SettingsCleanConfirm?>(null) }
+    var selectedTab by remember { mutableStateOf(vm.session.settingsTab) }
+    val scrollState = rememberScrollState()
+    LaunchedEffect(selectedTab) { scrollState.scrollTo(0) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) vm.exportBackup(uri)
     }
@@ -139,11 +142,34 @@ fun SettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(inner)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(inner),
         ) {
+            val tabLabels = listOf("Genel", "Ajan", "Ses", "Veri")
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                tabLabels.forEachIndexed { idx, label ->
+                    SegmentedButton(
+                        selected = selectedTab == idx,
+                        onClick = {
+                            selectedTab = idx
+                            vm.session.settingsTab = idx
+                        },
+                        shape = SegmentedButtonDefaults.itemShape(idx, tabLabels.size),
+                    ) { Text(label, maxLines = 1) }
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+            if (selectedTab == 0) {
             SettingsCard("Sağlayıcılar", Icons.Default.Hub) {
                 Text(
                     "Kutu, sohbet API'si OpenAI biçimiyle uyumlu sağlayıcılarla çalışır. Kullanmak istediklerinize API anahtarı ekleyin; " +
@@ -197,6 +223,8 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            }
+            if (selectedTab == 1) {
             SettingsCard("Kodlama Ajanı", Icons.Default.SmartToy) {
                 ToggleRow(
                     "Yeni projelerde otonom mod (onay sormadan uygula)",
@@ -584,6 +612,8 @@ fun SettingsScreen(
                     Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
             }
+            }
+            if (selectedTab == 2) {
             SettingsCard("Hafıza", Icons.Default.Psychology) {
                 ToggleRow("Hafızayı sohbetlerde kullan", settings.memoryEnabled) { v -> vm.update { it.copy(memoryEnabled = v) } }
                 ToggleRow("Sohbetlerden otomatik öğren", settings.autoMemory, enabled = settings.memoryEnabled) { v -> vm.update { it.copy(autoMemory = v) } }
@@ -680,7 +710,9 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            SettingsCard("Sistem istemi", Icons.Default.Notes) {
+            }
+            if (selectedTab == 0) {
+            SettingsCard("Sistem istemi", Icons.AutoMirrored.Filled.Notes) {
                 OutlinedTextField(
                     value = systemPrompt,
                     onValueChange = { systemPrompt = it; vm.update { s -> s.copy(systemPrompt = it) } },
@@ -690,6 +722,8 @@ fun SettingsScreen(
                 )
                 TextButton(onClick = { vm.update { it.copy(systemPrompt = DEFAULT_SYSTEM_PROMPT) } }) { Text("Varsayılana döndür") }
             }
+            }
+            if (selectedTab == 2) {
             SettingsCard("Seslendirme", Icons.Default.RecordVoiceOver) {
                 Text(
                     "Yanıtların altındaki hoparlör düğmesi yanıtı sesli okur. NVIDIA'nın yapay zekâ sesleri (Chatterbox, Magpie) " +
@@ -788,6 +822,8 @@ fun SettingsScreen(
                 }
                 speakerError?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
             }
+            }
+            if (selectedTab == 3) {
             SettingsCard("Arka planda çalışma", Icons.Default.BatterySaver) {
                 val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
                 var resumes by remember { mutableStateOf(0) }
@@ -879,6 +915,8 @@ fun SettingsScreen(
                     )
                 }
             }
+            }
+            if (selectedTab == 0) {
             SettingsCard("Görünüm", Icons.Default.Palette) {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     val items = listOf(ThemeMode.SYSTEM to "Sistem", ThemeMode.LIGHT to "Açık", ThemeMode.DARK to "Koyu")
@@ -898,6 +936,8 @@ fun SettingsScreen(
                     modifier = Modifier.padding(top = 8.dp, bottom = 24.dp),
                 )
             }
+            }
+            }
         }
     }
 
@@ -907,6 +947,7 @@ fun SettingsScreen(
             state = modelsState,
             settings = settings,
             title = if (target == PickerTarget.DEFAULT) "Varsayılan sohbet modeli" else "Arka plan modeli",
+            session = vm.session,
             onSelect = { ref ->
                 vm.update {
                     if (target == PickerTarget.DEFAULT) it.copy(defaultProvider = ref.provider, defaultModel = ref.model)

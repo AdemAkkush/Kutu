@@ -8,6 +8,7 @@ import com.kutu.chat.data.BackupManager
 import com.kutu.chat.data.Speaker
 import com.kutu.chat.data.ModelsRepository
 import com.kutu.chat.data.SettingsStore
+import com.kutu.chat.data.UiSessionStore
 import com.kutu.chat.data.api.NvidiaApi
 import com.kutu.chat.data.db.AppDatabase
 import com.kutu.chat.data.github.GitHubSyncManager
@@ -32,6 +33,7 @@ class AppContainer(val app: Application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val db = AppDatabase.create(app)
     val settings = SettingsStore(app)
+    val session = UiSessionStore(app)
     val api = NvidiaApi()
     val models = ModelsRepository(api, settings)
     val attachments = AttachmentStore(app)
@@ -41,12 +43,17 @@ class AppContainer(val app: Application) {
     val termux = TermuxBridge(autoStarter = TermuxBridge.androidAutoStarter(app))
     val skills = SkillManager(app)
     val mcp = McpClient()
-    val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux, skills, mcp)
+    val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux, skills, mcp).also { eng ->
+        session.getPlanModes().forEach { eng.setPlanMode(it, true) }
+    }
     val backup = BackupManager(db, attachments)
     val speaker by lazy { Speaker(app, settings, scope, AiSpeech(RivaTtsService(), settings)) }
 
     init {
         scope.launch { engine.recoverInterrupted() }
+        scope.launch {
+            engine.planModes.collectLatest { session.savePlanModes(it) }
+        }
         // Üretim/arka plan işi sürerken ön plan servisini aç, bitince (kısa bir bekleyişle) kapat.
         scope.launch {
             engine.activeJobs.map { it > 0 }.distinctUntilChanged().collectLatest { busy ->

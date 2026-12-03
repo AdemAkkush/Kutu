@@ -64,6 +64,7 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     val workspaces: WorkspaceManager get() = c.workspaces
     val checkpoints: CheckpointStore get() = c.checkpoints
     val github: com.kutu.chat.data.github.GitHubSyncManager get() = c.github
+    val session: com.kutu.chat.data.UiSessionStore get() = c.session
 
     /** null = henüz oluşturulmamış yeni sohbet (ilk mesajda oluşturulur). */
     val currentChatId = MutableStateFlow<Long?>(null)
@@ -81,6 +82,11 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     var workspaceFiles by mutableStateOf<List<String>>(emptyList())
 
     var input by mutableStateOf("")
+
+    fun updateInput(text: String) {
+        input = text
+        c.session.saveChatDraft(currentChatId.value, text)
+    }
 
     /** Gönderilmeyi bekleyen ekler. */
     val pending = mutableStateListOf<Attachment>()
@@ -150,10 +156,12 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
 
     init {
         viewModelScope.launch {
-            // "Kaldığımız yerden devam": en son açık sohbeti geri yükle.
+            // "Kaldığımız yerden devam": en son açık sohbeti ve yarım kalan taslağını geri yükle.
             val last = c.settings.settings.value.lastChatId
             val existing = if (last > 0) chatDao.get(last) else null
-            currentChatId.value = (existing ?: chatDao.latest())?.id
+            val restoredId = (existing ?: chatDao.latest())?.id
+            currentChatId.value = restoredId
+            input = c.session.getChatDraft(restoredId)
             pendingAutoApprove.value = c.settings.settings.value.agentAutoApproveDefault
             ready.value = true
         }
@@ -172,6 +180,7 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     fun newChat() {
+        c.session.saveChatDraft(currentChatId.value, input)
         currentChatId.value = null
         pendingModel.value = null
         pendingPersona.value = null
@@ -180,7 +189,7 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
         workspaceError = null
         discardPending()
         closeSearch()
-        input = ""
+        input = c.session.getChatDraft(null)
     }
 
     /** Yeni bir sohbeti seçilen kişilikle başlatır (ilk mesajda oluşturulur). */
@@ -192,10 +201,12 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     fun clearPersona() { pendingPersona.value = null }
 
     fun openChat(id: Long) {
+        c.session.saveChatDraft(currentChatId.value, input)
         discardPending()
         closeSearch()
         workspaceError = null
         currentChatId.value = id
+        input = c.session.getChatDraft(id)
         c.settings.update { it.copy(lastChatId = id) }
     }
 
@@ -408,7 +419,9 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
         val text = input.trim()
         if ((text.isEmpty() && pending.isEmpty()) || generation.value != null || attaching) return
         val files = pending.toList()
+        val prevChatId = currentChatId.value
         input = ""
+        c.session.saveChatDraft(prevChatId, "")
         pending.clear()
         attachError = null
         viewModelScope.launch {
@@ -435,6 +448,7 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
                 pendingPlanMode.value = false
                 c.settings.update { s -> s.copy(lastChatId = it) }
             }
+            c.session.saveChatDraft(id, "")
             c.engine.send(id, text, files)
         }
     }
@@ -452,7 +466,7 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
 
     /** Başka bir uygulamadan "Paylaş → Kutu" ile gelen metin ve dosyalar. */
     fun receiveShared(text: String?, uris: List<Uri>) {
-        if (!text.isNullOrBlank()) input = if (input.isBlank()) text else input.trimEnd() + "\n\n" + text
+        if (!text.isNullOrBlank()) updateInput(if (input.isBlank()) text else input.trimEnd() + "\n\n" + text)
         uris.take(MAX_PENDING).forEach { uri ->
             val type = runCatching { c.app.contentResolver.getType(uri) }.getOrNull().orEmpty()
             if (type.startsWith("image/")) addImage(uri) else addDocument(uri)
@@ -491,11 +505,11 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     fun insertTemplate(text: String) {
-        input = if (input.isBlank()) text else input.trimEnd() + "\n\n" + text
+        updateInput(if (input.isBlank()) text else input.trimEnd() + "\n\n" + text)
     }
 
     fun appendDictation(text: String) {
-        input = if (input.isBlank()) text else input.trimEnd() + " " + text
+        updateInput(if (input.isBlank()) text else input.trimEnd() + " " + text)
     }
 
     // ---- Mesaj işlemleri ----
@@ -587,7 +601,9 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
         val id = currentChatId.value ?: return
         viewModelScope.launch {
             c.engine.deleteChat(id)
+            c.session.clearChatMemory(id)
             currentChatId.value = null
+            input = c.session.getChatDraft(null)
         }
     }
 
@@ -619,6 +635,7 @@ class ChatListViewModel(private val c: AppContainer) : ViewModel() {
     fun delete(id: Long, onDeleted: () -> Unit) {
         viewModelScope.launch {
             c.engine.deleteChat(id)
+            c.session.clearChatMemory(id)
             onDeleted()
         }
     }
@@ -626,24 +643,41 @@ class ChatListViewModel(private val c: AppContainer) : ViewModel() {
     fun deleteSelected(ids: Set<Long>, onDeleted: (List<Long>) -> Unit) {
         viewModelScope.launch {
             val removed = c.engine.deleteChats(ids)
+            removed.forEach(c.session::clearChatMemory)
             onDeleted(removed)
         }
     }
 
     fun deleteUnpinned(onDeleted: (List<Long>) -> Unit) {
-        viewModelScope.launch { onDeleted(c.engine.deleteUnpinnedChats()) }
+        viewModelScope.launch {
+            val removed = c.engine.deleteUnpinnedChats()
+            removed.forEach(c.session::clearChatMemory)
+            onDeleted(removed)
+        }
     }
 
     fun deleteEmpty(onDeleted: (List<Long>) -> Unit) {
-        viewModelScope.launch { onDeleted(c.engine.deleteEmptyChats()) }
+        viewModelScope.launch {
+            val removed = c.engine.deleteEmptyChats()
+            removed.forEach(c.session::clearChatMemory)
+            onDeleted(removed)
+        }
     }
 
     fun deleteOlder(days: Int = 30, onDeleted: (List<Long>) -> Unit) {
-        viewModelScope.launch { onDeleted(c.engine.deleteOlderChats(days)) }
+        viewModelScope.launch {
+            val removed = c.engine.deleteOlderChats(days)
+            removed.forEach(c.session::clearChatMemory)
+            onDeleted(removed)
+        }
     }
 
     fun deleteAll(onDeleted: (List<Long>) -> Unit) {
-        viewModelScope.launch { onDeleted(c.engine.deleteAllChats()) }
+        viewModelScope.launch {
+            val removed = c.engine.deleteAllChats()
+            removed.forEach(c.session::clearChatMemory)
+            onDeleted(removed)
+        }
     }
 
     fun rename(id: Long, title: String) {
@@ -691,6 +725,7 @@ class MemoryViewModel(private val c: AppContainer) : ViewModel() {
 }
 
 class SettingsViewModel(private val c: AppContainer) : ViewModel() {
+    val session: com.kutu.chat.data.UiSessionStore get() = c.session
     val settings: StateFlow<AppSettings> = c.settings.settings
     val modelsState: StateFlow<ModelsState> = c.models.state
 
@@ -812,12 +847,14 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
 
     fun clearUnpinnedChats(onDeleted: (List<Long>) -> Unit) = runCleanup {
         val removed = c.engine.deleteUnpinnedChats()
+        removed.forEach(c.session::clearChatMemory)
         onDeleted(removed)
         if (removed.isEmpty()) "Silinecek sabitlenmemiş sohbet yok." else "${removed.size} sabitlenmemiş sohbet temizlendi."
     }
 
     fun clearAllChats(onDeleted: (List<Long>) -> Unit) = runCleanup {
         val removed = c.engine.deleteAllChats()
+        removed.forEach(c.session::clearChatMemory)
         onDeleted(removed)
         if (removed.isEmpty()) "Silinecek sohbet yok." else "${removed.size} sohbet kalıcı olarak silindi."
     }
@@ -908,6 +945,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
 }
 
 class SkillsViewModel(private val c: AppContainer) : ViewModel() {
+    val session: com.kutu.chat.data.UiSessionStore get() = c.session
     var installed by mutableStateOf<List<SkillEntry>>(emptyList())
     var detectedStack by mutableStateOf<List<String>>(emptyList())
     var searchResults by mutableStateOf<List<OnlineSkillHit>>(emptyList())
@@ -1026,6 +1064,7 @@ class SkillsViewModel(private val c: AppContainer) : ViewModel() {
 }
 
 class PersonasViewModel(private val c: AppContainer) : ViewModel() {
+    val session: com.kutu.chat.data.UiSessionStore get() = c.session
     val personas: StateFlow<List<PersonaEntity>> = c.db.personaDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val templates: StateFlow<List<TemplateEntity>> = c.db.templateDao().observeAll()

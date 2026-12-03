@@ -31,7 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -63,7 +65,6 @@ import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Preview
 import androidx.compose.material.icons.filled.RadioButtonChecked
@@ -110,7 +111,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Extension
-import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.SmartToy
@@ -1479,7 +1479,7 @@ private fun PlanApprovalCard(
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.FactCheck, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Icon(Icons.AutoMirrored.Filled.FactCheck, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(plan.title.ifBlank { "Uygulama Planı" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -1625,11 +1625,11 @@ private fun toolIcon(name: String): ImageVector = when {
     name == AgentTools.WEB_SEARCH -> Icons.Default.TravelExplore
     name == AgentTools.ASK_USER -> Icons.AutoMirrored.Filled.HelpOutline
     name == AgentTools.TODO_WRITE -> Icons.Default.Checklist
-    name == AgentTools.PROJECT_MEMORY -> Icons.Default.MenuBook
+    name == AgentTools.PROJECT_MEMORY -> Icons.AutoMirrored.Filled.MenuBook
     name == AgentTools.WORKSPACE_DIFF -> Icons.Default.Difference
     name == AgentTools.PREVIEW_WEB -> Icons.Default.Preview
     name == AgentTools.LIST_SKILLS || name == AgentTools.LOAD_SKILL || name == AgentTools.FIND_SKILLS || name == AgentTools.INSTALL_SKILL -> Icons.Default.School
-    name == AgentTools.SUBMIT_PLAN -> Icons.Default.FactCheck
+    name == AgentTools.SUBMIT_PLAN -> Icons.AutoMirrored.Filled.FactCheck
     name == AgentTools.RUN_SUBAGENT -> Icons.Default.SmartToy
     name == AgentTools.VERIFY_PROJECT -> Icons.Default.Verified
     name == AgentTools.WRITE_FILE -> Icons.AutoMirrored.Filled.NoteAdd

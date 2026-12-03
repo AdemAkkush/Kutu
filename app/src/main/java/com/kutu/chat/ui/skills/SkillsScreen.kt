@@ -81,8 +81,8 @@ fun SkillsScreen(
 ) {
     LaunchedEffect(workspaceUri) { vm.load(workspaceUri) }
 
-    var tab by remember { mutableIntStateOf(0) } // 0 = Kurulu, 1 = Keşfet & Ekle
-    var query by remember { mutableStateOf("") }
+    var tab by remember { mutableIntStateOf(vm.session.skillsTab) } // 0 = Kurulu, 1 = Keşfet & Ekle
+    var query by remember { mutableStateOf(vm.session.skillsQuery) }
     var viewingSkill by remember { mutableStateOf<SkillEntry?>(null) }
     var deletingSkill by remember { mutableStateOf<SkillEntry?>(null) }
     var showCreate by remember { mutableStateOf(false) }
@@ -127,7 +127,10 @@ fun SkillsScreen(
                 tabs.forEachIndexed { idx, label ->
                     SegmentedButton(
                         selected = tab == idx,
-                        onClick = { tab = idx },
+                        onClick = {
+                            tab = idx
+                            vm.session.skillsTab = idx
+                        },
                         shape = SegmentedButtonDefaults.itemShape(idx, tabs.size),
                     ) { Text(label) }
                 }
@@ -214,7 +217,10 @@ fun SkillsScreen(
                 ) {
                     OutlinedTextField(
                         value = query,
-                        onValueChange = { query = it },
+                        onValueChange = {
+                            query = it
+                            vm.session.skillsQuery = it
+                        },
                         placeholder = { Text("Skill ara (örn. compose, fastapi, docker…)") },
                         singleLine = true,
                         modifier = Modifier.weight(1f),

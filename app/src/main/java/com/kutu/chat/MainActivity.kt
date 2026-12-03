@@ -108,6 +108,10 @@ private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, share
             val snackbar = remember { SnackbarHostState() }
             val currentId by chatVm.currentChatId.collectAsStateWithLifecycle()
 
+            androidx.activity.compose.BackHandler(enabled = drawerState.isOpen) {
+                scope.launch { drawerState.close() }
+            }
+
             ModalNavigationDrawer(
                 drawerState = drawerState,
                 drawerContent = {
@@ -152,6 +156,7 @@ private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, share
                     nav.popBackStack()
                 },
                 onBack = { nav.popBackStack() },
+                session = chatVm.session,
             )
         }
         composable("skills") {

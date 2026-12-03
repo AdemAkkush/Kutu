@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kutu.chat.data.AppSettings
 import com.kutu.chat.data.ModelsState
+import com.kutu.chat.data.UiSessionStore
 import com.kutu.chat.domain.Cap
 import com.kutu.chat.domain.Capabilities
 import com.kutu.chat.domain.ModelMeta
@@ -93,6 +94,7 @@ fun ModelPickerSheet(
     state: ModelsState,
     settings: AppSettings,
     title: String = "Model seç",
+    session: UiSessionStore? = null,
     onSelect: (ModelRef) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onRefresh: (String) -> Unit,
@@ -101,8 +103,22 @@ fun ModelPickerSheet(
 ) {
     var query by remember { mutableStateOf("") }
     var showAll by remember { mutableStateOf(false) }
-    var capFilter by remember { mutableStateOf<Cap?>(null) }
-    var onlyFavorites by remember { mutableStateOf(false) }
+    var capFilter by remember {
+        mutableStateOf(
+            session?.modelPickerCap?.takeIf { it.isNotBlank() }?.let { saved ->
+                FILTER_CAPS.firstOrNull { it.name == saved }
+            },
+        )
+    }
+    var onlyFavorites by remember { mutableStateOf(session?.modelPickerOnlyFavorites ?: false) }
+    fun setCapFilter(next: Cap?) {
+        capFilter = next
+        session?.modelPickerCap = next?.name.orEmpty()
+    }
+    fun setOnlyFavorites(next: Boolean) {
+        onlyFavorites = next
+        session?.modelPickerOnlyFavorites = next
+    }
     val configured = settings.configuredProviders
     var provider by remember { mutableStateOf(if (current.provider in configured || configured.isEmpty()) current.provider else configured.first()) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -146,7 +162,7 @@ fun ModelPickerSheet(
                 (configured.ifEmpty { listOf(Providers.NVIDIA) }).forEach { id ->
                     FilterChip(
                         selected = provider == id,
-                        onClick = { provider = id; capFilter = null; onlyFavorites = false },
+                        onClick = { provider = id; setCapFilter(null); setOnlyFavorites(false) },
                         label = { Text(Providers.name(id)) },
                         leadingIcon = { ProviderDot(id) },
                     )
@@ -166,14 +182,14 @@ fun ModelPickerSheet(
                 modifier = Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(selected = capFilter == null && !onlyFavorites, onClick = { capFilter = null; onlyFavorites = false }, label = { Text("Tümü") })
-                FilterChip(selected = onlyFavorites, onClick = { onlyFavorites = !onlyFavorites }, label = { Text("⭐ Favoriler") })
+                FilterChip(selected = capFilter == null && !onlyFavorites, onClick = { setCapFilter(null); setOnlyFavorites(false) }, label = { Text("Tümü") })
+                FilterChip(selected = onlyFavorites, onClick = { setOnlyFavorites(!onlyFavorites) }, label = { Text("⭐ Favoriler") })
                 FILTER_CAPS.forEach { cap ->
                     val n = counts[cap] ?: 0
                     if (n > 0 || capFilter == cap) {
                         FilterChip(
                             selected = capFilter == cap,
-                            onClick = { capFilter = if (capFilter == cap) null else cap },
+                            onClick = { setCapFilter(if (capFilter == cap) null else cap) },
                             label = { Text("${cap.emoji} ${cap.label} $n") },
                         )
                     }

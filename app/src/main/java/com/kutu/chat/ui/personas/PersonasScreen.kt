@@ -61,7 +61,7 @@ fun PersonasScreen(
 ) {
     val personas by vm.personas.collectAsStateWithLifecycle()
     val templates by vm.templates.collectAsStateWithLifecycle()
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember { mutableIntStateOf(vm.session.personasTab) }
     var personaDraft by remember { mutableStateOf<PersonaDraft?>(null) }
     var templateDraft by remember { mutableStateOf<TemplateDraft?>(null) }
     var deletePersona by remember { mutableStateOf<PersonaEntity?>(null) }
@@ -82,8 +82,8 @@ fun PersonasScreen(
     ) { inner ->
         Column(modifier = Modifier.fillMaxSize().padding(inner)) {
             TabRow(selectedTabIndex = tab) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Kişiler") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Şablonlar") })
+                Tab(selected = tab == 0, onClick = { tab = 0; vm.session.personasTab = 0 }, text = { Text("Kişiler") })
+                Tab(selected = tab == 1, onClick = { tab = 1; vm.session.personasTab = 1 }, text = { Text("Şablonlar") })
             }
             if (tab == 0) {
                 LazyColumn(

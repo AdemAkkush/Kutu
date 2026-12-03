@@ -1,5 +1,6 @@
 package com.kutu.chat.ui.chatlist
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -115,6 +116,11 @@ fun DrawerContent(
     var cleanMenuOpen by remember { mutableStateOf(false) }
     var pendingBulkClean by remember { mutableStateOf<BulkCleanAction?>(null) }
     val groups = remember(chats) { groupChats(chats) }
+
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
 
     // Liste değiştiğinde artık var olmayan seçim ID'lerini ayıkla.
     LaunchedEffect(chats) {
