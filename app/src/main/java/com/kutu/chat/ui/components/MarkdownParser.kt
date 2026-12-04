@@ -5,6 +5,7 @@ sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
     data class Paragraph(val text: String) : MdBlock
     data class Code(val lang: String, val code: String, val closed: Boolean) : MdBlock
+    data class Image(val alt: String, val url: String) : MdBlock
     data class ListItem(val indent: Int, val marker: String, val text: String) : MdBlock
     data class Quote(val text: String) : MdBlock
     data class Table(val header: List<String>, val rows: List<List<String>>) : MdBlock
@@ -13,6 +14,7 @@ sealed interface MdBlock {
 
 private val HEADING = Regex("^(#{1,6})\\s+(.*?)\\s*#*\\s*$")
 private val RULE = Regex("^(\\*{3,}|-{3,}|_{3,})$")
+private val IMAGE_LINE = Regex("^!\\[([^\\]]*)]\\(([^)\\s]+)(?:\\s+\"[^\"]*\")?\\)$")
 private val LIST_ITEM = Regex("^(\\s*)([-*+]|\\d{1,3}[.)])\\s+(.*)$")
 private val TABLE_SEP = Regex("^\\s*\\|?\\s*:?-{2,}:?\\s*(\\|\\s*:?-{2,}:?\\s*)*\\|?\\s*$")
 
@@ -71,6 +73,14 @@ fun parseMarkdown(source: String): List<MdBlock> {
         if (RULE.matches(trimmed)) {
             flushParagraph()
             blocks.add(MdBlock.Rule)
+            i++
+            continue
+        }
+
+        val img = IMAGE_LINE.matchEntire(trimmed)
+        if (img != null) {
+            flushParagraph()
+            blocks.add(MdBlock.Image(img.groupValues[1].trim(), img.groupValues[2].trim()))
             i++
             continue
         }

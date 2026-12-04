@@ -76,7 +76,7 @@ class GenerationService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_kutu)
-            .setContentTitle("Kutu yanıt hazırlıyor")
+            .setContentTitle("CodeMate yanıt hazırlıyor")
             .setContentText("Yanıt arka planda sürüyor; bitince burada belirir.")
             .setOngoing(true)
             .setOnlyAlertOnce(true)

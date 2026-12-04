@@ -110,6 +110,7 @@ class ChatEngine(
     private val skillManager: SkillManager? = null,
     private val mcpClient: McpClient? = null,
     private val adbBridge: com.kutu.chat.domain.agent.AdbBridge? = null,
+    private val memoryMeta: com.kutu.chat.data.MemoryMetaStore? = null,
 ) {
     private val chats = db.chatDao()
     private val messages = db.messageDao()
@@ -460,8 +461,17 @@ class ChatEngine(
         val resumed = resumeId?.let { id -> history.firstOrNull { it.id == id } }
         val baseHistory = if (resumed != null) history.filter { it.id != resumed.id } else history
         val mems = if (settings.memoryEnabled) memories.list() else emptyList()
+        val memMeta = memoryMeta?.state?.value.orEmpty()
         val context = withContext(Dispatchers.IO) {
-            ContextBuilder.build(settings, chat, mems, baseHistory, source = attachmentStore)
+            ContextBuilder.build(
+                settings = settings,
+                chat = chat,
+                memories = mems,
+                history = baseHistory,
+                source = attachmentStore,
+                memoryMeta = memMeta,
+                onMemoriesSelected = { ids -> memoryMeta?.recordHits(ids) },
+            )
         }
         val hadImages = context.any { it.images.isNotEmpty() }
 
@@ -766,6 +776,9 @@ class ChatEngine(
                 projectRules = projectRules,
                 customVerifyCommand = liveSettings.autoVerifyCommand,
                 termuxEnabled = hasTermux,
+                memoryDao = memories,
+                memoryMeta = memoryMeta,
+                workspaceName = chat.workspaceName,
                 subagentRunner = { role, task, useBg ->
                     runIsolatedSubagent(
                         role = role,
@@ -1463,18 +1476,41 @@ class ChatEngine(
         val lastUser = list.lastOrNull { it.role == ROLE_USER && it.id < lastAssistant.id } ?: return
         if (lastUser.content.trim().length < 8) return
 
+        val chat = chats.get(chatId)
+        val wsName = chat?.workspaceName.orEmpty()
         val existing = memories.list()
         val raw = background(
-            MemoryLogic.extractionMessages(existing, lastUser.content, stripThinking(lastAssistant.content)),
-            400,
-            chats.get(chatId),
+            MemoryLogic.extractionMessages(
+                existing = existing,
+                userText = lastUser.content,
+                assistantText = stripThinking(lastAssistant.content),
+                workspaceName = wsName,
+                existingMeta = memoryMeta?.state?.value.orEmpty(),
+            ),
+            500,
+            chat,
         )
-        val ops = MemoryLogic.parseOps(raw, existing)
+        val ops = MemoryLogic.parseOps(raw, existing, activeWorkspaceName = wsName)
         if (ops.isEmpty) return
         val now = System.currentTimeMillis()
-        ops.remove.forEach { memories.delete(it) }
-        ops.add.forEach {
-            memories.insert(MemoryEntity(content = it, sourceChatId = chatId, createdAt = now, updatedAt = now))
+        ops.remove.forEach { id ->
+            memories.delete(id)
+            memoryMeta?.remove(id)
+        }
+        ops.drafts.forEach { draft ->
+            val newId = memories.insert(
+                MemoryEntity(content = draft.content, sourceChatId = chatId, createdAt = now, updatedAt = now),
+            )
+            memoryMeta?.put(
+                newId,
+                com.kutu.chat.data.MemoryMeta(
+                    category = draft.category,
+                    importance = draft.importance,
+                    scope = draft.scope,
+                    tags = draft.tags,
+                    origin = "auto",
+                ),
+            )
         }
         _events.tryEmit(EngineEvent.MemoryChanged(ops.add, ops.remove.size))
     }

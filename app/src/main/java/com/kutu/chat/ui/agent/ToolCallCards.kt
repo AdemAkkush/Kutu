@@ -319,6 +319,7 @@ fun ToolCallList(
     pendingPlan: PendingPlan? = null,
     canUndo: Boolean,
     dockHandlesInteractive: Boolean = false,
+    workspaceDir: java.io.File? = null,
     onApproval: (ApprovalDecision) -> Unit,
     onAnswerQuestion: (String) -> Unit = {},
     onRespondPlan: (PlanDecision) -> Unit = {},
@@ -401,11 +402,24 @@ fun ToolCallList(
                         categorizeTool(record.name) == ToolCategory.TERMINAL -> TerminalToolCard(
                             record = record,
                         )
-                        categorizeTool(record.name) == ToolCategory.FILE_EDIT -> FileChangeToolCard(
-                            record = record,
-                            canUndo = undoable,
-                            onUndo = { onUndo(record.id) },
-                        )
+                        categorizeTool(record.name) == ToolCategory.FILE_EDIT -> {
+                            FileChangeToolCard(
+                                record = record,
+                                canUndo = undoable,
+                                onUndo = { onUndo(record.id) },
+                            )
+                            if (workspaceDir != null && record.status == ToolStatus.COMPLETED && record.name != AgentTools.DELETE_FILE) {
+                                val targetPath = record.summary.substringBefore(" (").trim()
+                                if (com.kutu.chat.ui.components.VisualPreviewEngine.isImageFile(targetPath) ||
+                                    com.kutu.chat.ui.components.VisualPreviewEngine.isVisualCodeFile(targetPath)
+                                ) {
+                                    com.kutu.chat.ui.components.WorkspaceFileVisualPreview(
+                                        relativePath = targetPath,
+                                        workspaceDir = workspaceDir,
+                                    )
+                                }
+                            }
+                        }
                         categorizeTool(record.name) == ToolCategory.GITHUB -> GitHubToolCard(
                             record = record,
                             canUndo = undoable,
@@ -507,60 +521,78 @@ private fun TodoPlanCard(record: AgentToolRecord) {
     }
 }
 
-/** Canlı Web Önizleme Kartı (`preview_web`) — dokununca tam ekran yerleşik WebView penceresini açar. */
+/** Canlı Web Önizleme Kartı (`preview_web`) — sohbet içinde canlı gömülü WebView + tam ekran modu. */
 @Composable
 private fun WebPreviewCard(record: AgentToolRecord) {
     val preview = remember(record.output) {
         runCatching { NvidiaApi.JSON.decodeFromString<WebPreviewData>(record.output) }.getOrNull()
     }
+    var inlineVisible by remember(record.id) { mutableStateOf(true) }
     var openDialog by remember { mutableStateOf(false) }
     val dark = LocalDarkTheme.current
     val accent = if (dark) Color(0xFF38BDF8) else Color(0xFF0284C7)
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = accent.copy(alpha = 0.10f),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(enabled = preview != null) { openDialog = true }
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Surface(shape = CircleShape, color = accent.copy(alpha = 0.18f), modifier = Modifier.size(32.dp)) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Preview, null, tint = accent, modifier = Modifier.size(18.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(accent.copy(alpha = 0.10f))
+                    .clickable(enabled = preview != null) { inlineVisible = !inlineVisible }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(shape = CircleShape, color = accent.copy(alpha = 0.18f), modifier = Modifier.size(30.dp)) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Preview, null, tint = accent, modifier = Modifier.size(17.dp))
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        preview?.title?.ifBlank { record.summary } ?: record.summary.ifBlank { "Web Önizleme" },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        preview?.url?.ifBlank { "Canlı sohbet içi önizleme" } ?: record.output.take(80),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (preview != null) {
+                    IconButton(onClick = { inlineVisible = !inlineVisible }, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            if (inlineVisible) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (inlineVisible) "Daralt" else "Göster",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = { openDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Tam ekran", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                    }
                 }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    preview?.title?.ifBlank { record.summary } ?: record.summary.ifBlank { "Web Önizleme" },
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+            if (preview != null && inlineVisible) {
+                com.kutu.chat.ui.components.InlineWebViewCanvas(
+                    html = preview.html,
+                    url = preview.url,
+                    height = 290.dp,
                 )
-                Text(
-                    preview?.url?.ifBlank { "Yerleşik HTML önizlemesi hazır" } ?: record.output.take(80),
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (preview != null) {
-                FilledTonalButton(
-                    onClick = { openDialog = true },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Aç", maxLines = 1, softWrap = false)
-                }
             }
         }
     }
@@ -1841,6 +1873,7 @@ private fun toolIcon(name: String): ImageVector = when {
     name == AgentTools.ASK_USER -> Icons.AutoMirrored.Filled.HelpOutline
     name == AgentTools.TODO_WRITE -> Icons.Default.Checklist
     name == AgentTools.PROJECT_MEMORY -> Icons.AutoMirrored.Filled.MenuBook
+    name == AgentTools.MEMORY_MANAGE -> Icons.Default.Psychology
     name == AgentTools.WORKSPACE_DIFF -> Icons.Default.Difference
     name == AgentTools.PREVIEW_WEB -> Icons.Default.Preview
     name == AgentTools.LIST_SKILLS || name == AgentTools.LOAD_SKILL || name == AgentTools.FIND_SKILLS || name == AgentTools.INSTALL_SKILL -> Icons.Default.School

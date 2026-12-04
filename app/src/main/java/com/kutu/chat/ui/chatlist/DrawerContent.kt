@@ -148,7 +148,7 @@ fun DrawerContent(
             ) {
                 KutuLogo(40.dp)
                 Column {
-                    Text("Kutu", style = MaterialTheme.typography.titleLarge)
+                    Text("CodeMate", style = MaterialTheme.typography.titleLarge)
                     Text("Kodlama ajanı & sohbet", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

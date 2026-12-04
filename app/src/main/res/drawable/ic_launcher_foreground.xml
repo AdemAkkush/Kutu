@@ -1,12 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+
+    <!-- İnce gümüş çerçeve halesi -->
     <path
-        android:fillColor="#76B900"
-        android:pathData="M30,34h48a8,8 0 0,1 8,8v22a8,8 0 0,1 -8,8H52l-12,10v-10h-10a8,8 0 0,1 -8,-8V42a8,8 0 0,1 8,-8z" />
+        android:pathData="M34,26h40a8,8 0,0 1,8 8v40a8,8 0,0 1,-8 8h-40a8,8 0,0 1,-8 -8v-40a8,8 0,0 1,8 -8z"
+        android:fillColor="#00000000"
+        android:strokeWidth="1.2"
+        android:strokeColor="#2EE2E8F0" />
+
+    <!-- Sol kod köşeli parantezi (<) — fırçalanmış platin -->
     <path
-        android:fillColor="#121411"
-        android:pathData="M38,48h32v4H38zM38,58h20v4H38z" />
+        android:pathData="M43.5,40.5L31.5,54L43.5,67.5"
+        android:fillColor="#00000000"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="31"
+                android:startY="40"
+                android:endX="44"
+                android:endY="68">
+                <item android:offset="0.0" android:color="#FFFFFFFF" />
+                <item android:offset="0.55" android:color="#FFD4DAE3" />
+                <item android:offset="1.0" android:color="#FF949DAA" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Sağ kod köşeli parantezi (>) — fırçalanmış platin -->
+    <path
+        android:pathData="M64.5,40.5L76.5,54L64.5,67.5"
+        android:fillColor="#00000000"
+        android:strokeWidth="5.4"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="64"
+                android:startY="40"
+                android:endX="77"
+                android:endY="68">
+                <item android:offset="0.0" android:color="#FFFFFFFF" />
+                <item android:offset="0.55" android:color="#FFD4DAE3" />
+                <item android:offset="1.0" android:color="#FF949DAA" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Merkez elmas kıvılcım (CodeMate AI çekirdeği) — üst parlak yüzey -->
+    <path android:pathData="M54,42.5L62.5,54L54,65.5L45.5,54Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="46"
+                android:startY="42"
+                android:endX="62"
+                android:endY="66">
+                <item android:offset="0.0" android:color="#FFFFFFFF" />
+                <item android:offset="0.5" android:color="#FFE5E9F0" />
+                <item android:offset="1.0" android:color="#FFA3ACB9" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Merkez elmas sağ alt gölge faseti (keskin metalik derinlik) -->
+    <path
+        android:pathData="M54,42.5L62.5,54L54,65.5Z"
+        android:fillColor="#26090B0E" />
 </vector>

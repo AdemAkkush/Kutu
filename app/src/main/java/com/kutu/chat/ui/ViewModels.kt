@@ -689,23 +689,148 @@ class ChatListViewModel(private val c: AppContainer) : ViewModel() {
     }
 }
 
+data class EnrichedMemory(
+    val entity: MemoryEntity,
+    val meta: com.kutu.chat.data.MemoryMeta,
+)
+
+data class ProjectMemoryDoc(
+    val workspaceUri: String,
+    val workspaceName: String,
+    val fileName: String,
+    val content: String,
+)
+
 class MemoryViewModel(private val c: AppContainer) : ViewModel() {
     private val dao = c.db.memoryDao()
+    private val chatDao = c.db.chatDao()
+    private val metaStore = c.memoryMeta
+
     val memories: StateFlow<List<MemoryEntity>> = dao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val entries: StateFlow<List<EnrichedMemory>> = combine(dao.observeAll(), metaStore.state) { list, metaMap ->
+        list.map { m ->
+            val meta = metaMap[m.id] ?: com.kutu.chat.data.MemoryMeta(
+                category = com.kutu.chat.data.MemoryCategory.infer(m.content).id,
+            )
+            EnrichedMemory(m, meta)
+        }.sortedWith(
+            compareByDescending<EnrichedMemory> { it.meta.pinned }
+                .thenByDescending { it.entity.enabled }
+                .thenByDescending { it.meta.clampedImportance }
+                .thenByDescending { it.entity.updatedAt },
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val chatSummaries: StateFlow<List<ChatEntity>> = chatDao.observeAll()
+        .map { chats -> chats.filter { it.summary.isNotBlank() } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val settings: StateFlow<AppSettings> = c.settings.settings
 
-    fun add(text: String) {
+    var projectMemories by mutableStateOf<List<ProjectMemoryDoc>>(emptyList())
+        private set
+
+    var recentProjectNames by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    init {
+        refreshProjectMemories()
+    }
+
+    fun refreshProjectMemories() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val recents = runCatching { c.workspaces.recentWorkspaces() }.getOrDefault(emptyList())
+            val internals = runCatching { c.workspaces.listInternalWorkspaces() }.getOrDefault(emptyList())
+            val allWs = (recents + internals).distinctBy { it.uri }
+            val docs = ArrayList<ProjectMemoryDoc>()
+            for (ws in allWs) {
+                val doc = runCatching {
+                    val backend = c.workspaces.open(ws.uri)
+                    val fileName = when {
+                        backend.exists("CODEMATE.md") && !backend.isDirectory("CODEMATE.md") -> "CODEMATE.md"
+                        backend.exists("KUTU.md") && !backend.isDirectory("KUTU.md") -> "KUTU.md"
+                        else -> "KUTU.md"
+                    }
+                    val text = if (backend.exists(fileName) && !backend.isDirectory(fileName)) backend.readFile(fileName) else ""
+                    ProjectMemoryDoc(ws.uri, ws.name, fileName, text)
+                }.getOrNull()
+                if (doc != null) docs.add(doc)
+            }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                projectMemories = docs
+                recentProjectNames = allWs.map { it.name }.filter { it.isNotBlank() }.distinct()
+            }
+        }
+    }
+
+    fun saveProjectMemory(doc: ProjectMemoryDoc, content: String, onDone: (String) -> Unit = {}) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val res = runCatching {
+                val backend = c.workspaces.open(doc.workspaceUri)
+                backend.writeFile(doc.fileName, content.trimEnd() + if (content.isNotBlank()) "\n" else "")
+            }
+            refreshProjectMemories()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                onDone(if (res.isSuccess) "${doc.workspaceName}/${doc.fileName} kaydedildi." else "Kaydedilemedi: ${res.exceptionOrNull()?.message}")
+            }
+        }
+    }
+
+    fun add(
+        text: String,
+        category: com.kutu.chat.data.MemoryCategory = com.kutu.chat.data.MemoryCategory.infer(text),
+        importance: Int = 3,
+        pinned: Boolean = false,
+        scope: String = "",
+        tags: List<String> = emptyList(),
+    ) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         val now = System.currentTimeMillis()
-        viewModelScope.launch { dao.insert(MemoryEntity(content = clean, createdAt = now, updatedAt = now)) }
+        viewModelScope.launch {
+            val id = dao.insert(MemoryEntity(content = clean, createdAt = now, updatedAt = now))
+            metaStore.put(
+                id,
+                com.kutu.chat.data.MemoryMeta(
+                    category = category.id,
+                    importance = importance.coerceIn(1, 5),
+                    pinned = pinned,
+                    scope = scope,
+                    tags = tags,
+                    origin = "manual",
+                ),
+            )
+        }
     }
 
-    fun edit(memory: MemoryEntity, text: String) {
+    fun edit(
+        memory: MemoryEntity,
+        text: String,
+        category: com.kutu.chat.data.MemoryCategory? = null,
+        importance: Int? = null,
+        pinned: Boolean? = null,
+        scope: String? = null,
+        tags: List<String>? = null,
+    ) {
         val clean = text.trim()
         if (clean.isEmpty()) return
-        viewModelScope.launch { dao.update(memory.copy(content = clean, updatedAt = System.currentTimeMillis())) }
+        viewModelScope.launch {
+            dao.update(memory.copy(content = clean, updatedAt = System.currentTimeMillis()))
+            metaStore.update(memory.id, clean) { cur ->
+                cur.copy(
+                    category = category?.id ?: cur.category,
+                    importance = importance?.coerceIn(1, 5) ?: cur.importance,
+                    pinned = pinned ?: cur.pinned,
+                    scope = scope ?: cur.scope,
+                    tags = tags ?: cur.tags,
+                )
+            }
+        }
+    }
+
+    fun togglePin(entry: EnrichedMemory) {
+        metaStore.update(entry.entity.id, entry.entity.content) { it.copy(pinned = !it.pinned) }
     }
 
     fun setEnabled(memory: MemoryEntity, enabled: Boolean) {
@@ -713,11 +838,65 @@ class MemoryViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     fun delete(memory: MemoryEntity) {
-        viewModelScope.launch { dao.delete(memory.id) }
+        viewModelScope.launch {
+            dao.delete(memory.id)
+            metaStore.remove(memory.id)
+        }
     }
 
     fun clearAll() {
-        viewModelScope.launch { dao.deleteAll() }
+        viewModelScope.launch {
+            dao.deleteAll()
+            metaStore.clearAll()
+        }
+    }
+
+    /** Aynı veya birebir normalize edilmiş tekrar hafıza kayıtlarını temizler. */
+    fun deduplicate(onDone: (Int) -> Unit) {
+        viewModelScope.launch {
+            val all = dao.list()
+            val seen = HashSet<String>()
+            var removed = 0
+            for (m in all) {
+                val key = com.kutu.chat.domain.MemoryLogic.normalize(m.content)
+                if (!seen.add(key)) {
+                    dao.delete(m.id)
+                    metaStore.remove(m.id)
+                    removed++
+                }
+            }
+            metaStore.pruneOrphans(dao.list().map { it.id }.toSet())
+            onDone(removed)
+        }
+    }
+
+    fun exportMarkdown(): String = buildString {
+        append("# CodeMate Uzun Süreli Hafıza\n\n")
+        val list = entries.value
+        if (list.isEmpty()) {
+            append("_Kayıtlı bilgi yok._\n")
+        } else {
+            list.groupBy { it.meta.categoryEnum }.forEach { (cat, items) ->
+                append("## ${cat.label}\n")
+                items.forEach { e ->
+                    val pin = if (e.meta.pinned) "★ " else ""
+                    val scope = if (e.meta.isProjectScoped) " [Proje: ${e.meta.projectName}]" else ""
+                    val state = if (!e.entity.enabled) " (pasif)" else ""
+                    append("- $pin${e.entity.content}$scope (Önem ${e.meta.clampedImportance}/5)$state\n")
+                }
+                append('\n')
+            }
+        }
+    }
+
+    fun updateChatSummary(chat: ChatEntity, summary: String) {
+        viewModelScope.launch {
+            chatDao.setSummary(chat.id, summary.trim(), if (summary.isBlank()) 0L else chat.summarizedUpTo)
+        }
+    }
+
+    fun clearChatSummary(chat: ChatEntity) {
+        viewModelScope.launch { chatDao.setSummary(chat.id, "", 0L) }
     }
 
     fun setMemoryEnabled(enabled: Boolean) = c.settings.update { it.copy(memoryEnabled = enabled) }

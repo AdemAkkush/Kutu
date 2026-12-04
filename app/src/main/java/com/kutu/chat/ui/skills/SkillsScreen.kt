@@ -360,7 +360,7 @@ private fun DiscoverSkillCard(
                 Icon(Icons.Default.School, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(hit.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                    val srcLabel = if (hit.source == "curated") "Yerleşik Kutu kataloğu (çevrimdışı hazır)" else "${hit.repo} · ${hit.path}" + if (hit.stars > 0) " · ★${hit.stars}" else ""
+                    val srcLabel = if (hit.source == "curated") "Yerleşik CodeMate kataloğu (çevrimdışı hazır)" else "${hit.repo} · ${hit.path}" + if (hit.stars > 0) " · ★${hit.stars}" else ""
                     Text(srcLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

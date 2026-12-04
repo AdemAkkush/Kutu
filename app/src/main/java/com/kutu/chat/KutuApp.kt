@@ -35,6 +35,7 @@ class AppContainer(val app: Application) {
     val db = AppDatabase.create(app)
     val settings = SettingsStore(app)
     val session = UiSessionStore(app)
+    val memoryMeta = com.kutu.chat.data.MemoryMetaStore(app)
     val api = NvidiaApi()
     val models = ModelsRepository(api, settings)
     val attachments = AttachmentStore(app)
@@ -45,7 +46,7 @@ class AppContainer(val app: Application) {
     val adb = AdbBridge(termux, app)
     val skills = SkillManager(app)
     val mcp = McpClient()
-    val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux, skills, mcp, adb).also { eng ->
+    val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux, skills, mcp, adb, memoryMeta).also { eng ->
         session.getPlanModes().forEach { eng.setPlanMode(it, true) }
     }
     val backup = BackupManager(db, attachments)

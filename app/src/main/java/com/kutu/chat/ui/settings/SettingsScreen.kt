@@ -692,7 +692,7 @@ private fun GitHubSubPage(settings: AppSettings, vm: SettingsViewModel) {
             OutlinedButton(onClick = {
                 runCatching {
                     context.startActivity(
-                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/tokens/new?scopes=repo,workflow&description=Kutu+Android")),
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/settings/tokens/new?scopes=repo,workflow&description=CodeMate+Android")),
                     )
                 }
             }) { Text("Token oluştur") }
@@ -1100,10 +1100,10 @@ private fun VoiceSubPage(settings: AppSettings, vm: SettingsViewModel) {
         val speakerError by vm.speakerError.collectAsStateWithLifecycle()
         val canSpeak = settings.ttsEngine == TtsEngine.DEVICE || settings.apiKey.isNotBlank()
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = canSpeak, onClick = { vm.speakSample(-1, "Merhaba, ben Kutu. Bugün sana yardımcı olmak için buradayım.") }) {
+            Button(enabled = canSpeak, onClick = { vm.speakSample(-1, "Merhaba, ben CodeMate. Bugün sana yardımcı olmak için buradayım.") }) {
                 Text(if (speaking == -1L) (if (preparing) "Hazırlanıyor…" else "Durdur") else "Türkçe dene")
             }
-            OutlinedButton(enabled = canSpeak, onClick = { vm.speakSample(-2, "Hello, I am Kutu. I am here to help you today.") }) {
+            OutlinedButton(enabled = canSpeak, onClick = { vm.speakSample(-2, "Hello, I am CodeMate. I am here to help you today.") }) {
                 Text(if (speaking == -2L) (if (preparing) "Hazırlanıyor…" else "Durdur") else "İngilizce dene")
             }
         }
@@ -1410,7 +1410,7 @@ private fun DeviceVoiceDialog(vm: SettingsViewModel, selected: String, onSelect:
                                 )
                             }
                             TextButton(onClick = {
-                                vm.previewDeviceVoice(v.name, if (v.language.startsWith("tr")) "Merhaba, ben Kutu. Bugün sana yardımcı olmak için buradayım." else "Hello, I am Kutu. I am here to help you today.")
+                                vm.previewDeviceVoice(v.name, if (v.language.startsWith("tr")) "Merhaba, ben CodeMate. Bugün sana yardımcı olmak için buradayım." else "Hello, I am CodeMate. I am here to help you today.")
                             }) { Text("Dinle") }
                         }
                     }

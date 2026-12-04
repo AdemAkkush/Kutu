@@ -33,7 +33,7 @@ object TokenEstimator {
  * sistem istemi + uzun süreli hafıza + sohbet özeti + (bütçeye sığan) son mesajlar.
  */
 object ContextBuilder {
-    private const val MAX_MEMORY_CHARS = 4000
+    private const val MAX_MEMORY_CHARS = MemoryLogic.DEFAULT_MEMORY_CHAR_BUDGET
     private const val IMAGE_WINDOW = 4
     private const val DOC_SHARE = 0.6
 
@@ -44,8 +44,11 @@ object ContextBuilder {
         history: List<MessageEntity>,
         now: ZonedDateTime = ZonedDateTime.now(ZoneId.systemDefault()),
         source: AttachmentSource? = null,
+        memoryMeta: Map<Long, com.kutu.chat.data.MemoryMeta> = emptyMap(),
+        onMemoriesSelected: ((List<Long>) -> Unit)? = null,
     ): List<ChatMessageDto> {
-        val system = buildSystemPrompt(settings, chat, memories, now)
+        val latestQuery = history.lastOrNull { it.role == ROLE_USER }?.content.orEmpty()
+        val system = buildSystemPrompt(settings, chat, memories, now, memoryMeta, latestQuery, onMemoriesSelected)
         // Belgeler bağlamın en fazla %60'ını doldurur; 1M'a kadar bağlamlarda taşma ve bellek şişmesini önler.
         val docChars = (settings.contextTokens.toLong() * 3L * DOC_SHARE).toLong().coerceIn(6_000L, 450_000L).toInt()
         val usable = usableMessages(chat, history, source, docChars)
@@ -62,24 +65,27 @@ object ContextBuilder {
         chat: ChatEntity,
         memories: List<MemoryEntity>,
         now: ZonedDateTime,
+        memoryMeta: Map<Long, com.kutu.chat.data.MemoryMeta> = emptyMap(),
+        queryHint: String = "",
+        onMemoriesSelected: ((List<Long>) -> Unit)? = null,
     ): String = buildString {
         append(chat.systemPrompt.ifBlank { settings.systemPrompt }.trim())
         append("\n\nŞu anki tarih ve saat: ")
         append(now.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")))
         append(" (").append(now.zone.id).append(")")
 
-        val facts = if (settings.memoryEnabled) memories.filter { it.enabled } else emptyList()
-        if (facts.isNotEmpty()) {
-            append("\n\n## Kullanıcı hakkında hatırladıkların (uzun süreli hafıza)\n")
-            var used = 0
-            for (m in facts) {
-                val line = "- ${m.content.trim()}\n"
-                if (used + line.length > MAX_MEMORY_CHARS) break
-                append(line)
-                used += line.length
+        if (settings.memoryEnabled) {
+            val ranked = MemoryLogic.selectForContext(
+                memories = memories,
+                metaMap = memoryMeta,
+                activeWorkspaceName = chat.workspaceName,
+                query = queryHint,
+                maxChars = MAX_MEMORY_CHARS,
+            )
+            if (ranked.formattedPromptSection.isNotBlank()) {
+                append("\n\n").append(ranked.formattedPromptSection)
+                onMemoriesSelected?.invoke(ranked.selectedIds)
             }
-            append("Bu bilgileri yalnızca ilgili olduklarında ve doğal biçimde kullan. ")
-            append("Kullanıcı sormadıkça \"hafızamda var\" diye belirtme.")
         }
         if (chat.summary.isNotBlank()) {
             append("\n\n## Bu sohbetin önceki bölümünün özeti\n")

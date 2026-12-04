@@ -47,6 +47,8 @@ fun MarkdownView(
     text: String,
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.onSurface,
+    workspaceDir: java.io.File? = null,
+    isStreaming: Boolean = false,
 ) {
     val blocks = remember(text) { parseMarkdown(text) }
     val styles = InlineStyles(
@@ -105,7 +107,17 @@ fun MarkdownView(
                         modifier = Modifier.padding(start = 10.dp),
                     )
                 }
-                is MdBlock.Code -> CodeBlock(block.lang, block.code)
+                is MdBlock.Code -> InlineVisualCodeBlock(
+                    lang = block.lang,
+                    code = block.code,
+                    closed = block.closed,
+                    isStreaming = isStreaming,
+                )
+                is MdBlock.Image -> InlineImageCard(
+                    alt = block.alt,
+                    source = block.url,
+                    workspaceDir = workspaceDir,
+                )
                 is MdBlock.Table -> TableBlock(block, styles, color)
                 MdBlock.Rule -> HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
             }

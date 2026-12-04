@@ -62,6 +62,7 @@ object AgentTools {
     const val ASK_USER = "ask_user"
     const val TODO_WRITE = "todo_write"
     const val PROJECT_MEMORY = "project_memory"
+    const val MEMORY_MANAGE = "memory_manage"
     const val WORKSPACE_DIFF = "workspace_diff"
     const val PREVIEW_WEB = "preview_web"
     const val WRITE_FILE = "write_file"
@@ -142,6 +143,7 @@ object AgentTools {
         name == ASK_USER -> "Kullanıcıya sor"
         name == TODO_WRITE -> "Görev planı"
         name == PROJECT_MEMORY -> "Proje kuralları (KUTU.md)"
+        name == MEMORY_MANAGE -> "Uzun süreli hafıza"
         name == WORKSPACE_DIFF -> "Proje değişiklik özeti"
         name == PREVIEW_WEB -> "Web önizleme"
         name == LIST_SKILLS -> "Becerileri listele (Skills)"
@@ -343,6 +345,21 @@ object AgentTools {
             parameters = schema(listOf("action"), mapOf(
                 "action" to prop("string", "One of: 'read', 'write', 'append'."),
                 "content" to prop("string", "Markdown notes to write or append (required for write/append)."),
+            )),
+        )))
+        add(ToolDefinition(function = ToolFunctionDef(
+            name = MEMORY_MANAGE,
+            description = "Search, list, save, update, pin, or delete structured long-term memories (user profile, preferences, project conventions, decisions).",
+            parameters = schema(listOf("action"), mapOf(
+                "action" to prop("string", "One of: 'list', 'search', 'add', 'update', 'pin', 'delete'."),
+                "query" to prop("string", "Search query (for action='search')."),
+                "id" to prop("integer", "Memory ID (for update/pin/delete)."),
+                "content" to prop("string", "Concise self-contained fact to remember (for add/update)."),
+                "category" to prop("string", "One of: 'profile', 'preference', 'project', 'workflow', 'decision', 'general'."),
+                "importance" to prop("integer", "Priority 1..5 (5 = critical rule, default 3)."),
+                "scope" to prop("string", "'global' (all chats) or 'project' (current workspace only)."),
+                "pinned" to prop("boolean", "Pin memory so it is always injected first into system prompt."),
+                "tags" to prop("string", "Comma-separated short tags (optional)."),
             )),
         )))
         add(ToolDefinition(function = ToolFunctionDef(
@@ -704,6 +721,9 @@ class AgentToolExecutor(
     private val projectRules: String = "",
     private val customVerifyCommand: String = "",
     private val termuxEnabled: Boolean = false,
+    private val memoryDao: com.kutu.chat.data.db.MemoryDao? = null,
+    private val memoryMeta: com.kutu.chat.data.MemoryMetaStore? = null,
+    private val workspaceName: String = "",
     private val subagentRunner: (suspend (role: String, task: String, useBgModel: Boolean) -> String)? = null,
 ) {
     private fun JsonObject.str(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
@@ -1095,6 +1115,40 @@ class AgentToolExecutor(
                         )
                     }
                 }
+                AgentTools.MEMORY_MANAGE -> {
+                    val action = args.str("action").lowercase().ifBlank { "list" }
+                    val q = args.str("query").trim()
+                    val content = args.str("content").trim()
+                    val id = args.int("id", 0)
+                    val preErr = when {
+                        memoryDao == null -> "Hafıza deposu bu oturumda bağlı değil."
+                        action == "add" && content.length < 4 -> "Kaydedilecek hafıza metni (content) en az 4 karakter olmalı."
+                        action in setOf("update", "delete", "pin") && id <= 0 -> "Geçerli bir hafıza kimliği (id) gerekli."
+                        action == "update" && content.isBlank() && args["category"] == null && args["importance"] == null && args["pinned"] == null ->
+                            "Güncellenecek en az bir alan (content/category/importance/pinned) verin."
+                        action !in setOf("list", "search", "add", "update", "pin", "delete") ->
+                            "Geçersiz action: $action (list/search/add/update/pin/delete olmalı)."
+                        else -> null
+                    }
+                    val sum = when (action) {
+                        "search" -> "Ara: ${q.take(50)}"
+                        "add" -> "Kaydet: ${content.take(50)}"
+                        "update" -> "Güncelle #$id"
+                        "pin" -> "Sabitle #$id"
+                        "delete" -> "Sil #$id"
+                        else -> "Hafızayı listele"
+                    }
+                    PreparedToolCall(
+                        toolCallId = toolCallId,
+                        name = name,
+                        args = args,
+                        rawArgs = rawArgs,
+                        summary = sum,
+                        detail = "Uzun süreli hafıza işlemi: $sum",
+                        mutating = false,
+                        preError = preErr,
+                    )
+                }
                 AgentTools.WEB_SEARCH -> {
                     val q = args.str("query").trim()
                     val src = args.str("source").ifBlank { "web" }
@@ -1471,6 +1525,7 @@ class AgentToolExecutor(
                 AgentTools.TODO_WRITE -> execTodoWrite(p.args)
                 AgentTools.WORKSPACE_DIFF -> execWorkspaceDiff()
                 AgentTools.PROJECT_MEMORY -> execProjectMemory(p)
+                AgentTools.MEMORY_MANAGE -> execMemoryManage(p.args)
                 AgentTools.PREVIEW_WEB -> execPreviewWeb(p.args)
                 AgentTools.WRITE_FILE -> execWriteFile(p)
                 AgentTools.EDIT_FILE -> execEditFile(p)
@@ -2049,6 +2104,123 @@ class AgentToolExecutor(
         return ToolExecutionResult(true, out, out)
     }
 
+    private suspend fun execMemoryManage(args: JsonObject): ToolExecutionResult {
+        val dao = memoryDao ?: return ToolExecutionResult(false, "Hafıza deposu bağlı değil.", "Hafıza bağlı değil.")
+        val action = args.str("action").lowercase().ifBlank { "list" }
+        val all = dao.list()
+
+        return when (action) {
+            "list", "search" -> {
+                val query = args.str("query").trim().lowercase()
+                val categoryFilter = args.str("category").trim().lowercase()
+                val filtered = all.filter { m ->
+                    val meta = memoryMeta?.effective(m.id, m.content)
+                        ?: com.kutu.chat.data.MemoryMeta(category = com.kutu.chat.data.MemoryCategory.infer(m.content).id)
+                    val catOk = categoryFilter.isEmpty() || meta.category.equals(categoryFilter, ignoreCase = true)
+                    val qOk = query.isEmpty() || m.content.lowercase().contains(query) ||
+                        meta.tags.any { it.contains(query) } || meta.projectName.lowercase().contains(query)
+                    catOk && qOk
+                }
+                if (filtered.isEmpty()) {
+                    val emptyMsg = if (query.isBlank()) "Kayıtlı uzun süreli hafıza yok." else "'$query' ile eşleşen hafıza bulunamadı."
+                    return ToolExecutionResult(true, emptyMsg, emptyMsg)
+                }
+                val out = buildString {
+                    append("Uzun Süreli Hafıza (${filtered.size} kayıt):\n")
+                    filtered.take(40).forEach { m ->
+                        val meta = memoryMeta?.effective(m.id, m.content)
+                            ?: com.kutu.chat.data.MemoryMeta(category = com.kutu.chat.data.MemoryCategory.infer(m.content).id)
+                        val pin = if (meta.pinned) "★ " else ""
+                        val scope = if (meta.isProjectScoped) " · Proje:${meta.projectName}" else " · Global"
+                        val disabled = if (!m.enabled) " [pasif]" else ""
+                        append("- #${m.id} $pin[${meta.categoryEnum.label} · Önem:${meta.clampedImportance}/5$scope]$disabled: ${m.content}\n")
+                    }
+                }.trimEnd()
+                ToolExecutionResult(true, out, out)
+            }
+            "add" -> {
+                val content = args.str("content").trim().take(com.kutu.chat.domain.MemoryLogic.MAX_FACT_LENGTH)
+                val norm = com.kutu.chat.domain.MemoryLogic.normalize(content)
+                val dup = all.firstOrNull { com.kutu.chat.domain.MemoryLogic.normalize(it.content) == norm }
+                if (dup != null) {
+                    val msg = "Bu bilgi zaten hafızada kayıtlı (#${dup.id}): ${dup.content}"
+                    return ToolExecutionResult(true, msg, msg)
+                }
+                val now = System.currentTimeMillis()
+                val newId = dao.insert(
+                    com.kutu.chat.data.db.MemoryEntity(
+                        content = content,
+                        enabled = true,
+                        sourceChatId = chatId,
+                        createdAt = now,
+                        updatedAt = now,
+                    ),
+                )
+                val catRaw = args.str("category")
+                val cat = if (catRaw.isNotBlank()) com.kutu.chat.data.MemoryCategory.fromId(catRaw).id
+                else com.kutu.chat.data.MemoryCategory.infer(content).id
+                val imp = args.int("importance", 3).coerceIn(1, 5)
+                val pinned = args.bool("pinned", false)
+                val scopeRaw = args.str("scope").trim()
+                val scope = when {
+                    scopeRaw.equals("project", ignoreCase = true) && workspaceName.isNotBlank() ->
+                        com.kutu.chat.data.MemoryMetaStore.projectScope(workspaceName)
+                    scopeRaw.isNotBlank() -> com.kutu.chat.data.MemoryMetaStore.normalizeScope(scopeRaw)
+                    else -> ""
+                }
+                val tags = args.str("tags").split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().take(5)
+                memoryMeta?.put(
+                    newId,
+                    com.kutu.chat.data.MemoryMeta(
+                        category = cat,
+                        importance = imp,
+                        pinned = pinned,
+                        scope = scope,
+                        tags = tags,
+                        origin = "agent",
+                    ),
+                )
+                val msg = "Hafızaya kaydedildi (#$newId · ${com.kutu.chat.data.MemoryCategory.fromId(cat).label}): $content"
+                ToolExecutionResult(true, msg, msg)
+            }
+            "update" -> {
+                val id = args.int("id", 0).toLong()
+                val target = all.firstOrNull { it.id == id }
+                    ?: return ToolExecutionResult(false, "Hafıza bulunamadı: #$id", "Bulunamadı: #$id")
+                val newContent = args.str("content").trim().take(com.kutu.chat.domain.MemoryLogic.MAX_FACT_LENGTH)
+                val updatedContent = if (newContent.isNotBlank()) newContent else target.content
+                dao.update(target.copy(content = updatedContent, updatedAt = System.currentTimeMillis()))
+                memoryMeta?.update(id, updatedContent) { cur ->
+                    val cat = args.str("category").takeIf { it.isNotBlank() }?.let { com.kutu.chat.data.MemoryCategory.fromId(it).id } ?: cur.category
+                    val imp = (args["importance"] as? JsonPrimitive)?.intOrNull?.coerceIn(1, 5) ?: cur.importance
+                    val pinned = (args["pinned"] as? JsonPrimitive)?.booleanOrNull ?: cur.pinned
+                    cur.copy(category = cat, importance = imp, pinned = pinned)
+                }
+                val msg = "Hafıza güncellendi (#$id): $updatedContent"
+                ToolExecutionResult(true, msg, msg)
+            }
+            "pin" -> {
+                val id = args.int("id", 0).toLong()
+                val target = all.firstOrNull { it.id == id }
+                    ?: return ToolExecutionResult(false, "Hafıza bulunamadı: #$id", "Bulunamadı: #$id")
+                val pinned = args.bool("pinned", true)
+                memoryMeta?.update(id, target.content) { it.copy(pinned = pinned) }
+                val msg = if (pinned) "Hafıza sabitlendi (#$id): ${target.content}" else "Sabitleme kaldırıldı (#$id)."
+                ToolExecutionResult(true, msg, msg)
+            }
+            "delete" -> {
+                val id = args.int("id", 0).toLong()
+                val target = all.firstOrNull { it.id == id }
+                    ?: return ToolExecutionResult(false, "Hafıza bulunamadı: #$id", "Bulunamadı: #$id")
+                dao.delete(id)
+                memoryMeta?.remove(id)
+                val msg = "Hafıza silindi (#$id): ${target.content}"
+                ToolExecutionResult(true, msg, msg)
+            }
+            else -> ToolExecutionResult(false, "Desteklenmeyen işlem: $action", "Hata")
+        }
+    }
+
     private suspend fun execProjectMemory(p: PreparedToolCall): ToolExecutionResult {
         val action = p.args.str("action").lowercase().ifBlank { "read" }
         val path = "KUTU.md"
@@ -2525,7 +2697,7 @@ object AgentSystemPrompt {
         append("5. **Edit surgically**: Use `edit_file` for a single replacement, `multi_edit` for multiple edits in one file, and `write_file` only for new or small files.\n")
         append("6. **Verify & ship**: Use `workspace_diff` to inspect edits, `verify_project` / `termux_run` / `github_ci_logs` to confirm builds, `github_commits` / `github_commit_diff` / `github_push` for GitHub history & pushing (never shell `git`), and when ADB is enabled use `adb_install` + `adb_logcat` + `adb_screenshot`/`adb_ui_tree` to install, run, and diagnose crashes live on the device.\n")
         append("7. **Web, MCP & live preview**: Use `web_search` + `web_fetch` (or connected `mcp__*` tools) for up-to-date docs; use `preview_web` to display HTML/CSS/JS or `http://127.0.0.1:<port>`.\n")
-        append("8. **Ask cleanly & remember**: Call `ask_user` for ambiguous choices; save durable build/architecture conventions via `project_memory` (`KUTU.md`).\n")
+        append("8. **Ask cleanly & remember**: Call `ask_user` for ambiguous choices; save durable build/architecture conventions via `project_memory` (`KUTU.md`) and structured user/project preferences, decisions, or facts via `memory_manage`.\n")
         append("9. If the user rejects an action, accept it politely and propose an alternative.\n")
         append("10. **Real tool calls only**: NEVER write simulated tool logs (such as `[Araç işlemleri: ...]` or `termux_run(...)=completed;`) as plain text. Always invoke tools via real function calling and wait for the real output.\n")
         if (promptFallbackMode) {

@@ -1122,6 +1122,13 @@ private fun MessageList(
         if (idx >= 0) listState.animateScrollToItem(idx + if (awaitingReply) 1 else 0)
     }
 
+    val activeWsForPreview by vm.activeWorkspace.collectAsStateWithLifecycle()
+    val previewWorkspaceDir = remember(activeWsForPreview?.uri) {
+        activeWsForPreview?.uri?.takeIf { it.isNotBlank() }?.let { uri ->
+            runCatching { vm.workspaces.open(uri).nativeDir }.getOrNull()
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = listState,
@@ -1178,6 +1185,7 @@ private fun MessageList(
                             onRespondPlan = vm::respondPlan,
                             onUndoTool = { toolId -> vm.undoToolChange(m.id, toolId, onUndoFeedback) },
                             onPruneAfter = if (!isLast) { { onPruneAfterMessage(m.id) } } else null,
+                            workspaceDir = previewWorkspaceDir,
                         )
                     }
                 }

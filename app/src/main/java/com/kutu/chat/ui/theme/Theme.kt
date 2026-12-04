@@ -22,12 +22,19 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.kutu.chat.data.ThemeMode
 
-/** Kutu'nun kimliği: nane yeşilinden çivit moruna uzanan geçiş. Logo, gönder düğmesi ve vurgu öğelerinde kullanılır. */
+/** CodeMate'in kimliği: ultra sade monokrom obsidyen & fırçalanmış gümüş/platin geçişleri. */
 object KutuBrand {
+    val Platinum = Color(0xFFF1F5F9)
+    val Silver = Color(0xFFCBD5E1)
+    val Steel = Color(0xFF64748B)
+    val ObsidianLight = Color(0xFF232730)
+    val ObsidianDark = Color(0xFF0A0B0E)
     val Mint = Color(0xFF34D399)
     val Cyan = Color(0xFF22B8CF)
     val Indigo = Color(0xFF6C7CFF)
-    val gradient: Brush get() = Brush.linearGradient(listOf(Mint, Cyan, Indigo))
+    val obsidianGradient: Brush get() = Brush.linearGradient(listOf(ObsidianLight, Color(0xFF13161C), ObsidianDark))
+    val silverGradient: Brush get() = Brush.linearGradient(listOf(Color.White, Silver, Color(0xFF94A3B8)))
+    val gradient: Brush get() = Brush.linearGradient(listOf(Color(0xFFE2E8F0), Color(0xFF94A3B8), Color(0xFF475569)))
 }
 
 /** Kod blokları için renkler (tema ile birlikte değişir). */

@@ -201,6 +201,7 @@ fun AssistantMessage(
     onRespondPlan: (PlanDecision) -> Unit = {},
     onUndoTool: (String) -> Unit = {},
     onPruneAfter: (() -> Unit)? = null,
+    workspaceDir: java.io.File? = null,
 ) {
     val versionCount = remember(message.versions) { Versions.count(message) }
     var overflow by remember { mutableStateOf(false) }
@@ -298,6 +299,7 @@ fun AssistantMessage(
                 pendingPlan = pendingPlan,
                 canUndo = canEdit && !streaming,
                 dockHandlesInteractive = true,
+                workspaceDir = workspaceDir,
                 onApproval = onApproval,
                 onAnswerQuestion = onAnswerQuestion,
                 onRespondPlan = onRespondPlan,
@@ -306,7 +308,13 @@ fun AssistantMessage(
         }
 
         if (split.answer.isNotBlank()) {
-            SelectionContainer { MarkdownView(split.answer) }
+            SelectionContainer {
+                MarkdownView(
+                    text = split.answer,
+                    workspaceDir = workspaceDir,
+                    isStreaming = streaming,
+                )
+            }
         }
 
         if (message.status == STATUS_ERROR && message.error.isNotBlank()) {
