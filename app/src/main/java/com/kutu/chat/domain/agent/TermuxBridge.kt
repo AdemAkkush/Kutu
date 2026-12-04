@@ -357,7 +357,7 @@ class TermuxBridge(
     companion object {
         const val DEFAULT_URL = "http://127.0.0.1:8765"
         /** Uygulamanın beklediği köprü betiği sürümü (bridgeSetupCommand içindeki BRIDGE_VERSION ile aynı olmalı). */
-        const val BRIDGE_VERSION = 2
+        const val BRIDGE_VERSION = 3
         const val DEFAULT_MAX_STDOUT = 16_000
         /** Ekran görüntüsü gibi base64 çıktılar için üst sınır (~8 MB). */
         const val MAX_STDOUT_LIMIT = 8_000_000
@@ -442,16 +442,15 @@ def build_env():
     home = os.path.expanduser("~")
     prefix_bin = "/data/data/com.termux/files/usr/bin"
     sdk = os.path.join(home, "android-sdk")
-    extra = [prefix_bin]
+    tail = []
     if os.path.isdir(sdk):
         env["ANDROID_HOME"] = sdk
         env["ANDROID_SDK_ROOT"] = sdk
-        extra.extend([
-            os.path.join(sdk, "cmdline-tools", "latest", "bin"),
-            os.path.join(sdk, "platform-tools"),
-        ])
-    cur_path = env.get("PATH", "")
-    env["PATH"] = ":".join([p for p in extra if p not in cur_path.split(":")] + [cur_path]).strip(":")
+        # SDK klasorleri EN SONA eklenir: Google'in platform-tools/adb'si x86 icindir ve ARM telefonda
+        # calismaz ("Syntax error"); Termux'un kendi adb/aapt2 ikilileri her zaman once bulunmalidir.
+        tail = [os.path.join(sdk, "cmdline-tools", "latest", "bin"), os.path.join(sdk, "platform-tools")]
+    parts = [p for p in env.get("PATH", "").split(":") if p and p != prefix_bin and p not in tail]
+    env["PATH"] = ":".join([prefix_bin] + parts + tail)
     env["HOME"] = home
     env["DEBIAN_FRONTEND"] = "noninteractive"
     return env

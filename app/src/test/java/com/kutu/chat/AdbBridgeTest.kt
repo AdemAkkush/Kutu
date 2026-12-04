@@ -129,7 +129,7 @@ class AdbBridgeTest {
                         adbInstalled = true
                         execJson(0, "Android Debug Bridge version 1.0.41")
                     }
-                    body.contains("\"adb version\"") -> {
+                    body.contains("adb version\"") -> {
                         if (adbInstalled) execJson(0, "Android Debug Bridge version 1.0.41")
                         else execJson(127, "", "adb: not found")
                     }
@@ -170,7 +170,7 @@ class AdbBridgeTest {
                         upgraded = true
                         execJson(0, "Setting up libc++...\nAndroid Debug Bridge version 1.0.41")
                     }
-                    body.contains("\"adb version\"") -> {
+                    body.contains("adb version\"") -> {
                         if (upgraded) execJson(0, "Android Debug Bridge version 1.0.41")
                         else execJson(
                             1,
@@ -204,7 +204,7 @@ class AdbBridgeTest {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val body = request.body.readUtf8()
                 return when {
-                    body.contains("\"adb version\"") -> execJson(0, "Android Debug Bridge version 1.0.41")
+                    body.contains("adb version\"") -> execJson(0, "Android Debug Bridge version 1.0.41")
                     body.contains("adb devices -l") -> execJson(0, "List of devices attached\n127.0.0.1:41000 device model:Galaxy\n")
                     body.contains("install -r -g") -> execJson(0, "Performing Streamed Install\nSuccess")
                     body.contains("monkey -p") -> execJson(0, "Events injected: 1")

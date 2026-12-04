@@ -89,6 +89,25 @@ class AdbBridge(
      * eksikse veya `libc++` sürüm uyuşmazlığı (`CANNOT LINK EXECUTABLE`) varsa
      * [autoInstall] açıkken `libc++` ve `android-tools` paketlerini otomatik kurar/günceller.
      */
+    /**
+     * Tüm adb komutları buradan geçer. Termux'un kendi `adb`'si her zaman önce bulunsun diye PATH'in başına
+     * Termux bin klasörü eklenir: `~/android-sdk/platform-tools/adb` Google'ın x86 ikilisidir, ARM telefonda
+     * çalışmaz ve "Syntax error: \"(\" unexpected" verir. Bu önek eski köprü sürümlerinde de sorunu giderir.
+     */
+    private suspend fun termuxExec(
+        termuxUrl: String,
+        termuxToken: String,
+        command: String,
+        timeoutSec: Int,
+        maxStdout: Int = TermuxBridge.DEFAULT_MAX_STDOUT,
+    ): TermuxExecResponse = termux.exec(
+        termuxUrl,
+        termuxToken,
+        "export PATH=\"$TERMUX_BIN:\$PATH\"; hash -r 2>/dev/null; $command",
+        timeoutSec = timeoutSec,
+        maxStdout = maxStdout,
+    )
+
     /** `adb` bir kez doğrulandıktan sonra her araç çağrısında yeniden `adb version` çalıştırılmaz. */
     @Volatile private var adbVerifiedAt = 0L
 
@@ -98,7 +117,7 @@ class AdbBridge(
         autoInstall: Boolean = true,
     ): Pair<Boolean, String> {
         if (System.currentTimeMillis() - adbVerifiedAt < ADB_VERIFY_TTL_MS) return true to "adb hazır"
-        val check = termux.exec(termuxUrl, termuxToken, "adb version", timeoutSec = 20)
+        val check = termuxExec(termuxUrl, termuxToken, "adb version", timeoutSec = 20)
         if (check.exitCode == 0 && check.stdout.contains("Android Debug Bridge", ignoreCase = true)) {
             adbVerifiedAt = System.currentTimeMillis()
             return true to check.stdout.trim().lines().firstOrNull().orEmpty()
@@ -107,6 +126,9 @@ class AdbBridge(
         val checkCombined = listOf(check.stdout, check.stderr).filter { it.isNotBlank() }.joinToString("\n")
         val isLinkerError = checkCombined.contains("CANNOT LINK EXECUTABLE", ignoreCase = true) ||
             checkCombined.contains("cannot locate symbol", ignoreCase = true)
+        if (isWrongArchBinary(checkCombined) && !autoInstall) {
+            return false to WRONG_ARCH_HINT
+        }
         if (!autoInstall) {
             val reason = if (isLinkerError) {
                 "Termux'ta `adb` kütüphane sürüm uyuşmazlığı var (libc++ eski). Termux'ta `pkg upgrade -y` çalıştırın."
@@ -117,7 +139,7 @@ class AdbBridge(
         }
 
         // 1. Hızlı onarım/kurulum: libc++ ve android-tools paketlerini güncel sürüme al.
-        val install = termux.exec(
+        val install = termuxExec(
             termuxUrl,
             termuxToken,
             "DEBIAN_FRONTEND=noninteractive pkg update -y >/dev/null 2>&1; " +
@@ -134,7 +156,7 @@ class AdbBridge(
         if (installOut.contains("CANNOT LINK EXECUTABLE", ignoreCase = true) ||
             installOut.contains("cannot locate symbol", ignoreCase = true)
         ) {
-            val upgrade = termux.exec(
+            val upgrade = termuxExec(
                 termuxUrl,
                 termuxToken,
                 "DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -o Dpkg::Options::=\"--force-confold\" && adb version",
@@ -149,6 +171,7 @@ class AdbBridge(
         }
 
         val err = (install.stderr.ifBlank { install.stdout }).trim().take(400)
+        if (isWrongArchBinary(installOut)) return false to "$WRONG_ARCH_HINT ($err)"
         return false to "Termux'ta android-tools kurulamadı: $err"
     }
 
@@ -168,7 +191,7 @@ class AdbBridge(
         if (!installed) return false to msg
 
         val cmd = "adb pair ${shellQuote(target)} ${shellQuote(code)}"
-        val res = termux.exec(termuxUrl, termuxToken, cmd, timeoutSec = 30)
+        val res = termuxExec(termuxUrl, termuxToken, cmd, timeoutSec = 30)
         val combined = listOf(res.stdout, res.stderr).filter { it.isNotBlank() }.joinToString("\n").trim()
         val ok = res.exitCode == 0 && combined.contains("Successfully paired", ignoreCase = true)
         return if (ok) {
@@ -194,7 +217,7 @@ class AdbBridge(
         if (!installed) {
             return AdbConnectionResult(ok = false, adbInstalled = false, message = msg)
         }
-        val res = termux.exec(termuxUrl, termuxToken, "adb connect ${shellQuote(target)}", timeoutSec = 20)
+        val res = termuxExec(termuxUrl, termuxToken, "adb connect ${shellQuote(target)}", timeoutSec = 20)
         val devices = listDevices(termuxUrl, termuxToken)
         val ready = devices.firstOrNull { it.isReady && it.serial == target }
             ?: devices.firstOrNull { it.isReady }
@@ -251,13 +274,13 @@ class AdbBridge(
         val stale = current.filter { !it.isReady && ':' in it.serial }
         if (stale.isNotEmpty()) {
             val cmd = stale.joinToString("; ") { "adb disconnect ${shellQuote(it.serial)}" }
-            runCatching { termux.exec(termuxUrl, termuxToken, "$cmd >/dev/null 2>&1; true", timeoutSec = 10) }
+            runCatching { termuxExec(termuxUrl, termuxToken, "$cmd >/dev/null 2>&1; true", timeoutSec = 10) }
         }
 
         // 2. Kayıtlı hedef adresini dene
         val normalizedSaved = normalizeHostPort(savedTarget)
         if (normalizedSaved != null) {
-            termux.exec(termuxUrl, termuxToken, "adb connect ${shellQuote(normalizedSaved)}", timeoutSec = 10)
+            termuxExec(termuxUrl, termuxToken, "adb connect ${shellQuote(normalizedSaved)}", timeoutSec = 10)
             val afterSaved = listDevices(termuxUrl, termuxToken)
             val ready = pickReadyDevice(afterSaved, preferredSerial)
             if (ready != null) {
@@ -281,7 +304,7 @@ class AdbBridge(
             }
         }
         for (cand in candidates) {
-            termux.exec(termuxUrl, termuxToken, "adb connect ${shellQuote(cand)}", timeoutSec = 8)
+            termuxExec(termuxUrl, termuxToken, "adb connect ${shellQuote(cand)}", timeoutSec = 8)
             val after = listDevices(termuxUrl, termuxToken)
             val ready = pickReadyDevice(after, preferredSerial)
             if (ready != null) {
@@ -312,7 +335,7 @@ class AdbBridge(
     }
 
     suspend fun listDevices(termuxUrl: String, termuxToken: String): List<AdbDeviceInfo> {
-        val res = termux.exec(termuxUrl, termuxToken, "adb devices -l", timeoutSec = 15)
+        val res = termuxExec(termuxUrl, termuxToken, "adb devices -l", timeoutSec = 15)
         if (res.exitCode != 0) return emptyList()
         return parseDevicesOutput(res.stdout)
     }
@@ -344,7 +367,7 @@ class AdbBridge(
         val pathExpr = shellPathExpr(resolvedPath)
         val installCmd = "if [ ! -f $pathExpr ]; then echo 'ERROR: APK dosyası bulunamadı: '$pathExpr; exit 2; fi; " +
             "adb -s ${shellQuote(conn.activeSerial)} install $flags $pathExpr"
-        val res = termux.exec(termuxUrl, termuxToken, installCmd, timeoutSec = 180)
+        val res = termuxExec(termuxUrl, termuxToken, installCmd, timeoutSec = 180)
         val combined = buildString {
             append("ADB (${conn.activeSerial}) install · çıkış=${res.exitCode} (${res.durationMs} ms)\n")
             if (res.stdout.isNotBlank()) append(res.stdout.trimEnd()).append('\n')
@@ -367,7 +390,7 @@ class AdbBridge(
         } else {
             "adb -s ${shellQuote(conn.activeSerial)} shell monkey -p ${shellQuote(pkg)} -c android.intent.category.LAUNCHER 1"
         }
-        val launchRes = termux.exec(termuxUrl, termuxToken, launchCmd, timeoutSec = 25)
+        val launchRes = termuxExec(termuxUrl, termuxToken, launchCmd, timeoutSec = 25)
         val launchOut = listOf(launchRes.stdout, launchRes.stderr).filter { it.isNotBlank() }.joinToString("\n").trim()
         val full = "$combined\n\nUygulama başlatıldı ($pkg · çıkış=${launchRes.exitCode}):\n$launchOut".trim()
         return ToolExecutionResult(true, full, full.take(4000))
@@ -415,7 +438,7 @@ class AdbBridge(
             }
         }
 
-        val res = termux.exec(termuxUrl, termuxToken, cmd, timeoutSec = 30)
+        val res = termuxExec(termuxUrl, termuxToken, cmd, timeoutSec = 30)
         val body = res.stdout.trim().ifBlank { res.stderr.trim() }.ifBlank { "(Eşleşen logcat satırı bulunamadı.)" }
         val trimmed = if (body.length > 14_000) "...[kısaltıldı]...\n" + body.takeLast(14_000) else body
         val header = "ADB Logcat (${conn.activeSerial}" +
@@ -441,7 +464,7 @@ class AdbBridge(
         val s = shellQuote(conn.activeSerial)
         val cmd = "adb -s $s shell uiautomator dump /data/local/tmp/kutu_ui.xml >/dev/null 2>&1 && " +
             "adb -s $s shell cat /data/local/tmp/kutu_ui.xml"
-        val res = termux.exec(termuxUrl, termuxToken, cmd, timeoutSec = 30)
+        val res = termuxExec(termuxUrl, termuxToken, cmd, timeoutSec = 30)
         if (res.exitCode != 0 || !res.stdout.contains("<hierarchy")) {
             val err = "UI ağacı okunamadı: ${(res.stderr.ifBlank { res.stdout }).trim().take(500)}"
             return ToolExecutionResult(false, err, err)
@@ -468,7 +491,7 @@ class AdbBridge(
 
         val s = shellQuote(conn.activeSerial)
         val cmd = "adb -s $s exec-out screencap -p | base64 | tr -d '\\n'"
-        val res = termux.exec(termuxUrl, termuxToken, cmd, timeoutSec = 35, maxStdout = TermuxBridge.MAX_STDOUT_LIMIT)
+        val res = termuxExec(termuxUrl, termuxToken, cmd, timeoutSec = 35, maxStdout = TermuxBridge.MAX_STDOUT_LIMIT)
         val b64 = res.stdout.trim()
         if (res.exitCode != 0 || b64.length < 100) {
             val err = "Ekran görüntüsü alınamadı: ${(res.stderr.ifBlank { res.stdout }).trim().take(400)}"
@@ -553,7 +576,7 @@ class AdbBridge(
 
         val s = shellQuote(conn.activeSerial)
         val cmd = "adb -s $s shell ${shellQuote(clean)}"
-        val res = termux.exec(termuxUrl, termuxToken, cmd, timeoutSec = timeoutSec.coerceIn(5, 180))
+        val res = termuxExec(termuxUrl, termuxToken, cmd, timeoutSec = timeoutSec.coerceIn(5, 180))
         val header = "ADB Shell (${conn.activeSerial}) · çıkış=${res.exitCode} (${res.durationMs} ms)" +
             if (res.timedOut) " [zaman aşımı]" else ""
         val combined = buildString {
@@ -683,6 +706,16 @@ class AdbBridge(
     companion object {
         /** Base64 kodlu PNG dosyasının değişmez başlangıcı ("\x89PNG\r\n\x1a\n"). */
         const val PNG_BASE64_PREFIX = "iVBORw0KGgo"
+        const val TERMUX_BIN = "/data/data/com.termux/files/usr/bin"
+        const val WRONG_ARCH_HINT = "Bulunan adb bu telefonun işlemcisine uygun değil (~/android-sdk/platform-tools/adb masaüstü/x86 sürümü). " +
+            "Termux'ta şunu çalıştırın: pkg install -y android-tools && rm -f ~/android-sdk/platform-tools/adb"
+
+        /** x86 ikilisini ARM'de çalıştırınca kabuğun verdiği hatalar. */
+        fun isWrongArchBinary(output: String): Boolean {
+            val o = output.lowercase()
+            return "exec format error" in o || ("syntax error" in o && "unexpected" in o && "adb" in o) ||
+                "not executable: 64-bit elf" in o || "not executable: 32-bit elf" in o
+        }
         private const val ADB_VERIFY_TTL_MS = 10 * 60 * 1000L
         const val SERVICE_TYPE_CONNECT = "_adb-tls-connect._tcp."
         const val SERVICE_TYPE_PAIRING = "_adb-tls-pairing._tcp."

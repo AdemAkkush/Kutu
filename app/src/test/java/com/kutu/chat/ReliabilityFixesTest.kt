@@ -137,6 +137,36 @@ class ReliabilityFixesTest {
         assertTrue(b64.startsWith(AdbBridge.PNG_BASE64_PREFIX))
     }
 
+    @Test fun detectsX86AdbOnArmPhone() {
+        assertTrue(AdbBridge.isWrongArchBinary("/data/data/com.termux/files/home/android-sdk/platform-tools/adb: 37: Syntax error: \"(\" unexpected"))
+        assertTrue(AdbBridge.isWrongArchBinary("adb: Exec format error"))
+        assertFalse(AdbBridge.isWrongArchBinary("Android Debug Bridge version 1.0.41"))
+    }
+
+    @Test fun bridgePutsTermuxBinBeforeSdkPlatformTools() {
+        val script = TermuxBridge.bridgeSetupCommand("tok")
+        assertTrue(script.contains("env[\"PATH\"] = \":\".join([prefix_bin] + parts + tail)"))
+    }
+
+    @Test fun adbCommandsAlwaysPreferTermuxBinary() = kotlinx.coroutines.runBlocking {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        val bodies = java.util.Collections.synchronizedList(ArrayList<String>())
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                bodies += request.body.readUtf8()
+                return okhttp3.mockwebserver.MockResponse().setBody("""{"exitCode":0,"stdout":"Android Debug Bridge version 1.0.41","stderr":""}""")
+            }
+        }
+        server.start()
+        try {
+            val adb = AdbBridge(termux = TermuxBridge(), cacheDir = java.nio.file.Files.createTempDirectory("adb").toFile())
+            assertTrue(adb.ensureAdbInstalled(server.url("/").toString(), "tok").first)
+            assertTrue(bodies.single().contains("export PATH=\\\"${AdbBridge.TERMUX_BIN}:"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
     // ---- Sohbet hata sınıflandırması ----
 
     @Test fun classifiesCommonErrors() {
