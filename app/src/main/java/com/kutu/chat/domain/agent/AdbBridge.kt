@@ -89,15 +89,21 @@ class AdbBridge(
      * eksikse veya `libc++` sürüm uyuşmazlığı (`CANNOT LINK EXECUTABLE`) varsa
      * [autoInstall] açıkken `libc++` ve `android-tools` paketlerini otomatik kurar/günceller.
      */
+    /** `adb` bir kez doğrulandıktan sonra her araç çağrısında yeniden `adb version` çalıştırılmaz. */
+    @Volatile private var adbVerifiedAt = 0L
+
     suspend fun ensureAdbInstalled(
         termuxUrl: String,
         termuxToken: String,
         autoInstall: Boolean = true,
     ): Pair<Boolean, String> {
+        if (System.currentTimeMillis() - adbVerifiedAt < ADB_VERIFY_TTL_MS) return true to "adb hazır"
         val check = termux.exec(termuxUrl, termuxToken, "adb version", timeoutSec = 20)
         if (check.exitCode == 0 && check.stdout.contains("Android Debug Bridge", ignoreCase = true)) {
+            adbVerifiedAt = System.currentTimeMillis()
             return true to check.stdout.trim().lines().firstOrNull().orEmpty()
         }
+        adbVerifiedAt = 0L
         val checkCombined = listOf(check.stdout, check.stderr).filter { it.isNotBlank() }.joinToString("\n")
         val isLinkerError = checkCombined.contains("CANNOT LINK EXECUTABLE", ignoreCase = true) ||
             checkCombined.contains("cannot locate symbol", ignoreCase = true)
@@ -238,6 +244,14 @@ class AdbBridge(
                 devices = current,
                 message = "ADB bağlı: ${existingReady.serial}" + if (existingReady.model.isNotBlank()) " (${existingReady.model})" else "",
             )
+        }
+
+        // Kablosuz Hata Ayıklama portu her açılışta değişir; eski "offline" kayıtlar yeni bağlantıyı
+        // karıştırmasın diye önce temizlenir.
+        val stale = current.filter { !it.isReady && ':' in it.serial }
+        if (stale.isNotEmpty()) {
+            val cmd = stale.joinToString("; ") { "adb disconnect ${shellQuote(it.serial)}" }
+            runCatching { termux.exec(termuxUrl, termuxToken, "$cmd >/dev/null 2>&1; true", timeoutSec = 10) }
         }
 
         // 2. Kayıtlı hedef adresini dene
@@ -454,10 +468,16 @@ class AdbBridge(
 
         val s = shellQuote(conn.activeSerial)
         val cmd = "adb -s $s exec-out screencap -p | base64 | tr -d '\\n'"
-        val res = termux.exec(termuxUrl, termuxToken, cmd, timeoutSec = 35)
+        val res = termux.exec(termuxUrl, termuxToken, cmd, timeoutSec = 35, maxStdout = TermuxBridge.MAX_STDOUT_LIMIT)
         val b64 = res.stdout.trim()
         if (res.exitCode != 0 || b64.length < 100) {
             val err = "Ekran görüntüsü alınamadı: ${(res.stderr.ifBlank { res.stdout }).trim().take(400)}"
+            return@withContext ToolExecutionResult(false, err, err) to null
+        }
+        // Eski (v1) köprü stdout'u 16 KB'de keser; PNG imzası olmadan gelen veri bozuktur.
+        if (res.truncated || !b64.startsWith(PNG_BASE64_PREFIX)) {
+            val err = "Ekran görüntüsü verisi eksik geldi (Termux köprüsü büyük çıktıları kesiyor). " +
+                "Ayarlar → Termux → kurulum komutunu yeniden çalıştırarak köprüyü v${TermuxBridge.BRIDGE_VERSION} sürümüne güncelleyin."
             return@withContext ToolExecutionResult(false, err, err) to null
         }
 
@@ -476,6 +496,10 @@ class AdbBridge(
         var height = 0
         val savedBytes: ByteArray = try {
             val bmp = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
+            if (bmp == null && context != null) {
+                val err = "Ekran görüntüsü çözümlenemedi (PNG bozuk). Cihaz ekranı kilitli ya da güvenli (FLAG_SECURE) bir ekran olabilir."
+                return@withContext ToolExecutionResult(false, err, err) to null
+            }
             if (bmp != null) {
                 width = bmp.width
                 height = bmp.height
@@ -657,6 +681,9 @@ class AdbBridge(
     }
 
     companion object {
+        /** Base64 kodlu PNG dosyasının değişmez başlangıcı ("\x89PNG\r\n\x1a\n"). */
+        const val PNG_BASE64_PREFIX = "iVBORw0KGgo"
+        private const val ADB_VERIFY_TTL_MS = 10 * 60 * 1000L
         const val SERVICE_TYPE_CONNECT = "_adb-tls-connect._tcp."
         const val SERVICE_TYPE_PAIRING = "_adb-tls-pairing._tcp."
 

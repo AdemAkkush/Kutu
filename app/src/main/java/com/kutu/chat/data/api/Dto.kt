@@ -59,8 +59,31 @@ data class ToolCallDelta(
 @Serializable
 data class ToolCallFunctionDelta(
     val name: String? = null,
-    val arguments: String? = null,
+    @Serializable(with = LenientArgumentsSerializer::class) val arguments: String? = null,
 )
+
+/**
+ * `arguments` alanı OpenAI'da JSON **dizesi**dir; bazı sağlayıcılar (Ollama, bazı vLLM/NIM sürümleri)
+ * doğrudan JSON nesnesi gönderir. Her iki biçimi de dizeye çevirir; aksi halde tüm akış parçası
+ * çözümlenemeyip araç çağrısı sessizce kaybolurdu.
+ */
+object LenientArgumentsSerializer : KSerializer<String?> {
+    override val descriptor: SerialDescriptor =
+        kotlinx.serialization.descriptors.PrimitiveSerialDescriptor("LenientArguments", kotlinx.serialization.descriptors.PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): String? {
+        val input = decoder as? kotlinx.serialization.json.JsonDecoder ?: return decoder.decodeString()
+        return when (val el = input.decodeJsonElement()) {
+            is kotlinx.serialization.json.JsonNull -> null
+            is kotlinx.serialization.json.JsonPrimitive -> el.content
+            else -> el.toString()
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: String?) {
+        if (value == null) encoder.encodeString("") else encoder.encodeString(value)
+    }
+}
 
 /**
  * [images] doluysa OpenAI uyumlu çok kipli biçimde gönderilir:

@@ -38,6 +38,15 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.HourglassBottom
+import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -88,10 +97,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.kutu.chat.data.db.MessageEntity
 import com.kutu.chat.data.db.STATUS_ERROR
 import com.kutu.chat.domain.Attachments
+import com.kutu.chat.domain.ErrorAction
+import com.kutu.chat.domain.ErrorClassifier
+import com.kutu.chat.domain.ErrorKind
 import com.kutu.chat.domain.Generation
 import com.kutu.chat.domain.ModelRef
 import com.kutu.chat.domain.Providers
@@ -202,6 +215,8 @@ fun AssistantMessage(
     onUndoTool: (String) -> Unit = {},
     onPruneAfter: (() -> Unit)? = null,
     workspaceDir: java.io.File? = null,
+    onOpenSettings: (() -> Unit)? = null,
+    onCompact: (() -> Unit)? = null,
 ) {
     val versionCount = remember(message.versions) { Versions.count(message) }
     var overflow by remember { mutableStateOf(false) }
@@ -325,6 +340,8 @@ fun AssistantMessage(
                 onContinue = onContinue,
                 onRegenerate = onRegenerate,
                 onPickModel = onPickModel,
+                onOpenSettings = onOpenSettings,
+                onCompact = onCompact,
             )
         }
 
@@ -567,25 +584,70 @@ private fun MessageErrorCard(
     onContinue: () -> Unit,
     onRegenerate: () -> Unit,
     onPickModel: () -> Unit,
+    onOpenSettings: (() -> Unit)? = null,
+    onCompact: (() -> Unit)? = null,
 ) {
-    val isInterrupted = error.contains("yarıda kesildi", ignoreCase = true) ||
-        error.contains("durduruldu", ignoreCase = true)
+    val info = remember(error, hasPartialContent) { ErrorClassifier.classify(error, hasPartialContent) }
     val dark = LocalDarkTheme.current
     val clipboard = LocalClipboardManager.current
-    val bg = if (isInterrupted) {
-        if (dark) Color(0xFF261E0F) else Color(0xFFFFFBEB)
-    } else {
-        MaterialTheme.colorScheme.errorContainer
-    }
-    val fg = if (isInterrupted) {
-        if (dark) Color(0xFFFDE68A) else Color(0xFF92400E)
-    } else {
-        MaterialTheme.colorScheme.onErrorContainer
-    }
-    val border = if (isInterrupted) {
+    var showDetail by remember(error) { mutableStateOf(info.kind == ErrorKind.UNKNOWN) }
+    val soft = info.isSoft
+    val bg = if (soft) (if (dark) Color(0xFF261E0F) else Color(0xFFFFFBEB)) else MaterialTheme.colorScheme.errorContainer
+    val fg = if (soft) (if (dark) Color(0xFFFDE68A) else Color(0xFF92400E)) else MaterialTheme.colorScheme.onErrorContainer
+    val border = if (soft) {
         (if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)).copy(alpha = 0.55f)
     } else {
         MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+    }
+    val icon = when (info.kind) {
+        ErrorKind.INTERRUPTED -> Icons.Default.Info
+        ErrorKind.OFFLINE -> Icons.Default.WifiOff
+        ErrorKind.TIMEOUT -> Icons.Default.HourglassBottom
+        ErrorKind.AUTH, ErrorKind.NO_KEY -> Icons.Default.Key
+        ErrorKind.RATE_LIMIT -> Icons.Default.Speed
+        ErrorKind.MODEL_UNAVAILABLE -> Icons.Default.CloudOff
+        ErrorKind.CONTEXT_TOO_LONG -> Icons.Default.Compress
+        ErrorKind.CONTENT_FILTER -> Icons.Default.Shield
+        ErrorKind.TERMUX -> Icons.Default.Terminal
+        ErrorKind.ADB -> Icons.Default.PhoneAndroid
+        ErrorKind.TOOL_LOOP -> Icons.Default.Build
+        else -> Icons.Default.ErrorOutline
+    }
+
+    // 429 için geri sayım: süre dolunca "Tekrar dene" etkinleşir.
+    var waitLeft by remember(error) { mutableStateOf(if (info.primary == ErrorAction.RETRY_AFTER_WAIT) info.waitSeconds else 0) }
+    LaunchedEffect(error, showActions) {
+        while (showActions && waitLeft > 0) {
+            delay(1000)
+            waitLeft--
+        }
+    }
+
+    @Composable
+    fun ActionButton(action: ErrorAction, primary: Boolean) {
+        val (label, handler, enabled) = when (action) {
+            ErrorAction.CONTINUE -> Triple("Devam et", onContinue, true)
+            ErrorAction.RETRY -> Triple(if (hasPartialContent) "Baştan üret" else "Tekrar dene", onRegenerate, true)
+            ErrorAction.RETRY_AFTER_WAIT -> Triple(if (waitLeft > 0) "Tekrar dene (${waitLeft} sn)" else "Tekrar dene", onRegenerate, waitLeft <= 0)
+            ErrorAction.PICK_MODEL -> Triple("Model değiştir", onPickModel, true)
+            ErrorAction.OPEN_SETTINGS -> Triple("Ayarları aç", onOpenSettings ?: {}, onOpenSettings != null)
+            ErrorAction.COMPACT -> Triple("Sohbeti sıkıştır", onCompact ?: {}, onCompact != null)
+        }
+        if ((action == ErrorAction.OPEN_SETTINGS && onOpenSettings == null) || (action == ErrorAction.COMPACT && onCompact == null)) return
+        val pad = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+        if (primary) {
+            Button(onClick = handler, enabled = enabled, contentPadding = pad) {
+                if (action == ErrorAction.CONTINUE) {
+                    Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(label, maxLines = 1, softWrap = false)
+            }
+        } else {
+            OutlinedButton(onClick = handler, enabled = enabled, contentPadding = pad) {
+                Text(label, maxLines = 1, softWrap = false)
+            }
+        }
     }
 
     Surface(
@@ -604,14 +666,9 @@ private fun MessageErrorCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(
-                    if (isInterrupted) Icons.Default.Info else Icons.Default.ErrorOutline,
-                    contentDescription = null,
-                    tint = fg,
-                    modifier = Modifier.size(18.dp),
-                )
+                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
                 Text(
-                    if (isInterrupted) "Yanıt yarıda kesildi" else "İşlem tamamlanamadı",
+                    info.title,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
@@ -623,34 +680,39 @@ private fun MessageErrorCard(
                     Icon(Icons.Default.ContentCopy, contentDescription = "Hatayı kopyala", tint = fg, modifier = Modifier.size(15.dp))
                 }
             }
-            Text(error, style = MaterialTheme.typography.bodySmall, color = fg)
+            if (info.hint.isNotBlank()) {
+                Text(info.hint, style = MaterialTheme.typography.bodySmall, color = fg)
+            }
+            if (showDetail) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = fg.copy(alpha = 0.08f),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        error,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = if (info.kind == ErrorKind.UNKNOWN) FontFamily.Default else FontFamily.Monospace,
+                        color = fg,
+                        modifier = Modifier.padding(8.dp),
+                    )
+                }
+            } else {
+                Text(
+                    "Teknik ayrıntıyı göster",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = fg.copy(alpha = 0.8f),
+                    textDecoration = TextDecoration.Underline,
+                    modifier = Modifier.clickable { showDetail = true },
+                )
+            }
             if (showActions) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    if (hasPartialContent) {
-                        Button(
-                            onClick = onContinue,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Icon(Icons.Default.PlayArrow, null, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Devam et", maxLines = 1, softWrap = false)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = onRegenerate,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) {
-                        Text(if (hasPartialContent) "Baştan üret" else "Tekrar dene", maxLines = 1, softWrap = false)
-                    }
-                    TextButton(
-                        onClick = onPickModel,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Text("Model değiştir", maxLines = 1, softWrap = false)
-                    }
+                    ActionButton(info.primary, primary = true)
+                    info.secondary.filter { it != info.primary }.forEach { ActionButton(it, primary = false) }
                 }
             }
         }

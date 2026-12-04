@@ -25,7 +25,22 @@ data class TermuxHealth(
     val ok: Boolean = true,
     val tools: Map<String, String> = emptyMap(),
     val home: String = "",
-)
+    /** Köprü betiği sürümü; eski köprüler bu alanı göndermez (1 sayılır). */
+    val version: Int = 1,
+) {
+    val isOutdated: Boolean get() = version < TermuxBridge.BRIDGE_VERSION
+}
+
+/** Ayarlar ekranındaki adım adım Termux tanılama sonucu. */
+data class TermuxDiagnosis(
+    val steps: List<Step>,
+    val health: TermuxHealth? = null,
+) {
+    data class Step(val label: String, val ok: Boolean, val hint: String = "")
+
+    val allOk: Boolean get() = steps.all { it.ok }
+    val firstProblem: Step? get() = steps.firstOrNull { !it.ok }
+}
 
 @Serializable
 data class TermuxExecResponse(
@@ -34,6 +49,8 @@ data class TermuxExecResponse(
     val stderr: String = "",
     val timedOut: Boolean = false,
     val durationMs: Long = 0L,
+    /** Köprü stdout'u maxStdout sınırında kestiyse true (v2+). */
+    val truncated: Boolean = false,
 )
 
 @Serializable
@@ -82,13 +99,72 @@ class TermuxBridge(
         cwd: String = "",
         timeoutSec: Int = 180,
         autoWake: Boolean = true,
+        maxStdout: Int = DEFAULT_MAX_STDOUT,
     ): TermuxExecResponse = withContext(Dispatchers.IO) {
         ShellRunner.checkDangerous(command)?.let {
             return@withContext TermuxExecResponse(exitCode = -1, stderr = it)
         }
         withAutoWake(baseUrl, token, autoWake) {
-            execOnce(baseUrl, token, command, cwd, timeoutSec)
+            execOnce(baseUrl, token, command, cwd, timeoutSec, maxStdout)
         }
+    }
+
+    /**
+     * Termux bağlantısını adım adım denetler: uygulama kurulu mu, RUN_COMMAND izni var mı,
+     * köprü yanıt veriyor mu (gerekirse uyandırarak), token doğru mu, köprü güncel mi.
+     * Kullanıcıya "ne yapmalıyım?" sorusunun cevabını tek ekranda verir.
+     */
+    suspend fun diagnose(
+        baseUrl: String,
+        token: String,
+        termuxInstalled: Boolean,
+        runCommandGranted: Boolean,
+    ): TermuxDiagnosis {
+        val steps = ArrayList<TermuxDiagnosis.Step>()
+        steps += TermuxDiagnosis.Step(
+            "Termux uygulaması kurulu",
+            termuxInstalled,
+            "Termux'u F-Droid ya da GitHub'dan kurun (Play Store sürümü eskidir ve RUN_COMMAND desteklemez).",
+        )
+        steps += TermuxDiagnosis.Step(
+            "Otomatik başlatma izni (RUN_COMMAND)",
+            runCommandGranted,
+            "'Otomatik başlatma izni ver' düğmesine dokunun. Düğme işe yaramazsa: Ayarlar → Uygulamalar → Kutu → İzinler → Ek izinler → Termux komutu çalıştır.",
+        )
+        if (token.isBlank()) {
+            steps += TermuxDiagnosis.Step("Güvenlik anahtarı", false, "Anahtar oluşturun ve kurulum komutunu yeniden çalıştırın.")
+            return TermuxDiagnosis(steps)
+        }
+        val health = try {
+            health(baseUrl, token, autoWake = termuxInstalled && runCommandGranted)
+        } catch (e: IOException) {
+            val msg = e.message.orEmpty()
+            val authFail = "401" in msg || "403" in msg || "yetkilendirme" in msg
+            if (authFail) {
+                steps += TermuxDiagnosis.Step("Köprü çalışıyor", true)
+                steps += TermuxDiagnosis.Step(
+                    "Güvenlik anahtarı eşleşiyor",
+                    false,
+                    "Köprü farklı bir anahtarla kurulmuş. Kurulum komutunu buradan yeniden kopyalayıp Termux'ta çalıştırın.",
+                )
+            } else {
+                steps += TermuxDiagnosis.Step(
+                    "Köprü çalışıyor",
+                    false,
+                    "Köprüye ulaşılamadı. Termux'u açıp 1. kurulum komutunu yapıştırın; zaten kurduysanız " +
+                        "'sh ~/start-kutu-bridge.sh' çalıştırın. Pil tasarrufu Termux'u kapatıyorsa Termux için pil kısıtlamasını kaldırın. ($msg)",
+                )
+            }
+            return TermuxDiagnosis(steps)
+        }
+        steps += TermuxDiagnosis.Step("Köprü çalışıyor", true)
+        steps += TermuxDiagnosis.Step("Güvenlik anahtarı eşleşiyor", true)
+        steps += TermuxDiagnosis.Step(
+            "Köprü sürümü güncel (v${health.version}/v$BRIDGE_VERSION)",
+            !health.isOutdated,
+            "Yeni köprü; zaman aşımında takılan süreçleri öldürür ve ekran görüntüsü gibi büyük çıktıları taşır. Kurulum komutunu yeniden çalıştırın.",
+        )
+        return TermuxDiagnosis(steps, health)
     }
 
     /** Dev sunucusu (`npm run dev`, `python -m http.server` vb.) gibi uzun süreli işi arka planda başlatır. */
@@ -217,12 +293,14 @@ class TermuxBridge(
         command: String,
         cwd: String,
         timeoutSec: Int,
+        maxStdout: Int,
     ): TermuxExecResponse {
         val safeTimeout = timeoutSec.coerceIn(5, 600)
         val payload = buildJsonObject {
             put("command", command)
             if (cwd.isNotBlank()) put("cwd", cwd)
             put("timeoutSec", safeTimeout)
+            put("maxStdout", maxStdout.coerceIn(1_000, MAX_STDOUT_LIMIT))
         }.toString()
         val url = baseUrl.trim().trimEnd('/') + "/exec"
         val req = Request.Builder()
@@ -269,12 +347,20 @@ class TermuxBridge(
 
     private fun isConnectFailure(e: IOException): Boolean {
         if (e is ConnectException) return true
+        // Bağlantı kurulurken zaman aşımı (köprü süreci askıda/donmuş) da "köprü yok" sayılır.
+        if (e is java.net.SocketTimeoutException && e.message.orEmpty().contains("connect", ignoreCase = true)) return true
         val msg = e.message.orEmpty().lowercase()
-        return "failed to connect" in msg || "connection refused" in msg || "econnrefused" in msg
+        return "failed to connect" in msg || "connection refused" in msg || "econnrefused" in msg ||
+            "unexpected end of stream" in msg || "connection reset" in msg
     }
 
     companion object {
         const val DEFAULT_URL = "http://127.0.0.1:8765"
+        /** Uygulamanın beklediği köprü betiği sürümü (bridgeSetupCommand içindeki BRIDGE_VERSION ile aynı olmalı). */
+        const val BRIDGE_VERSION = 2
+        const val DEFAULT_MAX_STDOUT = 16_000
+        /** Ekran görüntüsü gibi base64 çıktılar için üst sınır (~8 MB). */
+        const val MAX_STDOUT_LIMIT = 8_000_000
         const val TERMUX_PACKAGE = "com.termux"
         const val PERMISSION_RUN_COMMAND = "com.termux.permission.RUN_COMMAND"
         private const val ACTION_RUN_COMMAND = "com.termux.RUN_COMMAND"
@@ -337,9 +423,10 @@ class TermuxBridge(
          * 4) Eski çalışan köprü varsa yeniler ve arka planda başlatır.
          */
         fun bridgeSetupCommand(token: String, port: Int = 8765): String = """
-pkg update -y && pkg install -y python && \
-mkdir -p ~/.termux ~/.termux/boot && \
-(grep -q '^allow-external-apps' ~/.termux/termux.properties 2>/dev/null || echo 'allow-external-apps = true' >> ~/.termux/termux.properties) && \
+yes | pkg update -y -o Dpkg::Options::=--force-confnew && pkg install -y python && \
+mkdir -p ~/.termux ~/.termux/boot && touch ~/.termux/termux.properties && \
+sed -i '/^[[:space:]]*#*[[:space:]]*allow-external-apps/d' ~/.termux/termux.properties && \
+echo 'allow-external-apps = true' >> ~/.termux/termux.properties && \
 (command -v termux-reload-settings >/dev/null 2>&1 && termux-reload-settings || true) && \
 cat <<'PYEOF' > ~/kutu-bridge.py
 import json, os, signal, shutil, subprocess, time
@@ -347,6 +434,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = "$token"
 PORT = $port
+VERSION = $BRIDGE_VERSION
 BG_PROCS = {}
 
 def build_env():
@@ -422,7 +510,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._auth(): return
         if self.path == "/health":
-            self._json(200, {"ok": True, "tools": detect_tools(), "home": os.path.expanduser("~")})
+            self._json(200, {"ok": True, "tools": detect_tools(), "home": os.path.expanduser("~"), "version": VERSION})
         elif self.path == "/bg/list":
             items = [bg_info(k, 20) for k in list(BG_PROCS.keys())]
             self._json(200, {"processes": [x for x in items if x]})
@@ -437,24 +525,32 @@ class Handler(BaseHTTPRequestHandler):
             cwd = req.get("cwd", "") or os.path.expanduser("~")
             if not os.path.isdir(cwd): cwd = os.path.expanduser("~")
             timeout = min(max(int(req.get("timeoutSec", 180)), 5), 600)
+            max_out = min(max(int(req.get("maxStdout", 16000)), 1000), 8000000)
             t0 = time.time()
+            # Kendi süreç grubunda başlat: zaman aşımında tüm alt süreçler (gradle, node...) birlikte öldürülür.
+            p = subprocess.Popen(cmd, shell=True, cwd=cwd, env=build_env(), stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+            timed_out = False
             try:
-                p = subprocess.run(cmd, shell=True, cwd=cwd, env=build_env(), capture_output=True, text=True, timeout=timeout)
-                self._json(200, {
-                    "exitCode": p.returncode,
-                    "stdout": p.stdout[-16000:],
-                    "stderr": p.stderr[-8000:],
-                    "timedOut": False,
-                    "durationMs": int((time.time() - t0) * 1000),
-                })
-            except subprocess.TimeoutExpired as e:
-                self._json(200, {
-                    "exitCode": -1,
-                    "stdout": (e.stdout or "")[-16000:] if isinstance(e.stdout, str) else "",
-                    "stderr": "Zaman asimi (" + str(timeout) + "s)",
-                    "timedOut": True,
-                    "durationMs": int((time.time() - t0) * 1000),
-                })
+                out, err = p.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                try: os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                except Exception: p.kill()
+                try: out, err = p.communicate(timeout=5)
+                except Exception: out, err = b"", b""
+            out = (out or b"").decode("utf-8", "replace")
+            err = (err or b"").decode("utf-8", "replace")
+            if timed_out:
+                err = (err[-7000:] + "\nZaman asimi (" + str(timeout) + "s): komut ve alt surecleri sonlandirildi.").strip()
+            self._json(200, {
+                "exitCode": -1 if timed_out else p.returncode,
+                "stdout": out[-max_out:],
+                "stderr": err[-8000:],
+                "timedOut": timed_out,
+                "truncated": len(out) > max_out,
+                "durationMs": int((time.time() - t0) * 1000),
+            })
         elif self.path == "/bg/start":
             bid = str(req.get("id") or f"srv_{int(time.time())}")
             cmd = req.get("command", "")
@@ -514,7 +610,7 @@ cp ~/start-kutu-bridge.sh ~/.termux/boot/kutu-bridge.sh && \
 chmod +x ~/.termux/boot/kutu-bridge.sh && \
 (pkill -f kutu-bridge.py 2>/dev/null || true) && sleep 0.4 && \
 ~/start-kutu-bridge.sh && \
-echo "Kutu Termux Koprusu guncellendi, arka planda baslatildi ve otomatik uyandirma hazir!"
+echo "Kutu Termux Koprusu v$BRIDGE_VERSION hazir: arka planda calisiyor, otomatik uyandirma acik. Kutu'ya donup 'Baglantiyi sina'ya dokunun."
         """.trimIndent()
 
         /** Termux'ta JDK 17 + Gradle + Python + Node + Git + C/C++ kurulum komutu. */

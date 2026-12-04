@@ -839,6 +839,9 @@ class ChatEngine(
             val agentTemperature = settings.temperature.coerceAtMost(0.3f)
             var simulatedToolRetries = 0
             class SimulatedToolLogException : RuntimeException()
+            val knownToolNames: Set<String> = toolDefs.map { it.function.name }.toSet() + AgentTools.SUBMIT_PLAN
+            val loopDetector = com.kutu.chat.domain.agent.ToolCallRepair.LoopDetector(threshold = 3)
+            var truncatedToolArgs = false
 
             for (step in 1..maxSteps) {
                 currentStep = step
@@ -855,6 +858,7 @@ class ChatEngine(
                 var stepTextBuf = StringBuilder()
                 var stepReasonBuf = StringBuilder()
                 val callAccumulators = LinkedHashMap<Int, ToolCallAccumulator>()
+                truncatedToolArgs = false
 
                 var attempt = 0
                 var retryAfterSimulatedLog = false
@@ -863,6 +867,7 @@ class ChatEngine(
                         stepTextBuf = StringBuilder()
                         stepReasonBuf = StringBuilder()
                         callAccumulators.clear()
+                        truncatedToolArgs = false
                         val request = ChatRequest(
                             model = ref.model,
                             messages = conversation,
@@ -880,11 +885,9 @@ class ChatEngine(
                                 }
                                 if (event.content.isNotEmpty()) stepTextBuf.append(event.content)
                                 if (event.reasoning.isNotEmpty()) stepReasonBuf.append(event.reasoning)
+                                if (event.finishReason == "length" && callAccumulators.isNotEmpty()) truncatedToolArgs = true
                                 for (delta in event.toolCallDeltas) {
-                                    val acc = callAccumulators.getOrPut(delta.index) { ToolCallAccumulator() }
-                                    if (!delta.id.isNullOrBlank()) acc.id = delta.id
-                                    if (!delta.function?.name.isNullOrBlank()) acc.name.append(delta.function!!.name)
-                                    if (!delta.function?.arguments.isNullOrEmpty()) acc.arguments.append(delta.function!!.arguments)
+                                    accumulateToolDelta(callAccumulators, delta)
                                 }
                                 val rawLive = stepTextBuf.toString()
                                 if (event.content.isNotEmpty() && callAccumulators.isEmpty() &&
@@ -979,13 +982,13 @@ class ChatEngine(
                 val rawStepText = stepTextBuf.toString()
                 val rawStepReason = stepReasonBuf.toString()
                 val nativeCalls = callAccumulators.entries.sortedBy { it.key }.mapIndexedNotNull { idx, (_, acc) ->
-                    val fnName = acc.name.toString().trim()
+                    val fnName = com.kutu.chat.domain.agent.ToolCallRepair.normalizeToolName(acc.name.toString(), knownToolNames)
                     if (fnName.isEmpty()) null
                     else ToolCallDto(
                         id = acc.id.ifBlank { "call_${step}_$idx" },
                         function = ToolCallFunctionDto(fnName, acc.arguments.toString()),
                     )
-                }
+                }.distinctBy { it.id }
 
                 val calls: List<ToolCallDto>
                 val visibleStepText: String
@@ -994,7 +997,9 @@ class ChatEngine(
                     visibleStepText = com.kutu.chat.domain.agent.OutputGuard.stripSimulatedToolLogs(rawStepText.trim())
                 } else {
                     val parsed = PromptToolProtocol.parse(rawStepText, step)
-                    calls = parsed.calls
+                    calls = parsed.calls.map { c ->
+                        c.copy(function = c.function.copy(name = com.kutu.chat.domain.agent.ToolCallRepair.normalizeToolName(c.function.name, knownToolNames)))
+                    }
                     visibleStepText = com.kutu.chat.domain.agent.OutputGuard.stripSimulatedToolLogs(parsed.cleanedText)
                 }
 
@@ -1251,7 +1256,17 @@ class ChatEngine(
                                 checkpointId = res.checkpointId,
                                 durationMs = System.currentTimeMillis() - tStart,
                             )
-                            toolModelOutput = res.modelOutput
+                            val repeat = loopDetector.record(call.function.name, call.function.arguments, failed = !res.ok)
+                            toolModelOutput = when {
+                                !res.ok && truncatedToolArgs ->
+                                    res.modelOutput + "\n\n[Not] Yanıtın token sınırına takıldığı için araç argümanları yarıda kesildi. " +
+                                        "Büyük dosyaları tek seferde yazmak yerine `edit_file` ile küçük parçalar halinde değiştir."
+                                !res.ok && loopDetector.isLooping(repeat) ->
+                                    res.modelOutput + "\n\n[Döngü uyarısı] Bu aracı aynı argümanlarla $repeat kez çağırdın ve hep aynı hata alındı. " +
+                                        "Aynı çağrıyı tekrarlama: önce hatanın nedenini incele (dosyayı oku, yolu doğrula) ya da farklı bir yaklaşım seç; " +
+                                        "çözemiyorsan kullanıcıya ne gerektiğini sor."
+                                else -> res.modelOutput
+                            }
                         }
                     }
 
@@ -1368,6 +1383,32 @@ class ChatEngine(
         var id: String = ""
         val name = StringBuilder()
         val arguments = StringBuilder()
+    }
+
+    /**
+     * Akıştaki araç çağrısı parçasını birleştirir. `index` göndermeyen sağlayıcılarda farklı `id`
+     * yeni bir çağrı demektir; adı/argümanı her parçada tekrar gönderenlerde çoğaltma yapılmaz.
+     */
+    private fun accumulateToolDelta(accs: LinkedHashMap<Int, ToolCallAccumulator>, delta: com.kutu.chat.data.api.ToolCallDelta) {
+        var key = delta.index
+        val incomingId = delta.id.orEmpty()
+        val existing = accs[key]
+        if (existing != null && incomingId.isNotBlank() && existing.id.isNotBlank() && existing.id != incomingId) {
+            // Aynı index ile yeni id: önceden bu id'yi gördüysek ona yaz, yoksa yeni bir yuva aç.
+            key = accs.entries.firstOrNull { it.value.id == incomingId }?.key ?: ((accs.keys.maxOrNull() ?: 0) + 1)
+        }
+        val acc = accs.getOrPut(key) { ToolCallAccumulator() }
+        if (incomingId.isNotBlank()) acc.id = incomingId
+        val nameDelta = delta.function?.name.orEmpty()
+        if (nameDelta.isNotBlank()) {
+            val merged = com.kutu.chat.domain.agent.ToolCallRepair.mergeNameDelta(acc.name.toString(), nameDelta)
+            acc.name.setLength(0); acc.name.append(merged)
+        }
+        val argDelta = delta.function?.arguments.orEmpty()
+        if (argDelta.isNotEmpty()) {
+            val merged = com.kutu.chat.domain.agent.ToolCallRepair.mergeArgsDelta(acc.arguments.toString(), argDelta)
+            acc.arguments.setLength(0); acc.arguments.append(merged)
+        }
     }
 
     /** Arka plan işi çalıştığı sürece [activeJobs] > 0 olur; ön plan servisi buna göre açık kalır. */
@@ -1630,19 +1671,14 @@ class ChatEngine(
             api.streamChat(subSettings, req).collect { ev ->
                 if (ev is StreamEvent.Chunk) {
                     if (ev.content.isNotEmpty()) textBuf.append(ev.content)
-                    for (d in ev.toolCallDeltas) {
-                        val acc = callAccs.getOrPut(d.index) { ToolCallAccumulator() }
-                        if (!d.id.isNullOrBlank()) acc.id = d.id
-                        if (!d.function?.name.isNullOrBlank()) acc.name.append(d.function!!.name)
-                        if (!d.function?.arguments.isNullOrEmpty()) acc.arguments.append(d.function!!.arguments)
-                    }
+                    for (d in ev.toolCallDeltas) accumulateToolDelta(callAccs, d)
                 }
             }
             val stepText = textBuf.toString().trim()
             val calls = callAccs.entries.sortedBy { it.key }.mapIndexedNotNull { idx, (_, acc) ->
-                val fn = acc.name.toString().trim()
+                val fn = com.kutu.chat.domain.agent.ToolCallRepair.normalizeToolName(acc.name.toString(), subTools.map { it.function.name })
                 if (fn.isEmpty()) null else ToolCallDto(acc.id.ifBlank { "sub_${step}_$idx" }, function = ToolCallFunctionDto(fn, acc.arguments.toString()))
-            }
+            }.distinctBy { it.id }
             if (calls.isEmpty()) {
                 finalReport = stepText
                 break

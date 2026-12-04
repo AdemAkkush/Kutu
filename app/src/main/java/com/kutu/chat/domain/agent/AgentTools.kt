@@ -105,6 +105,64 @@ object AgentTools {
     const val ADB_UI_TREE = "adb_ui_tree"
     const val ADB_SHELL = "adb_shell"
 
+    /** Tüm yerleşik araç adları (ad normalleştirme ve "bunu mu demek istedin" önerileri için). */
+    val ALL_NAMES: Set<String> by lazy {
+        setOf(
+            LIST_DIR,
+            READ_FILE,
+            SEARCH_FILES,
+            FIND_FILES,
+            CODE_OUTLINE,
+            WEB_FETCH,
+            WEB_SEARCH,
+            ASK_USER,
+            TODO_WRITE,
+            PROJECT_MEMORY,
+            MEMORY_MANAGE,
+            WORKSPACE_DIFF,
+            PREVIEW_WEB,
+            WRITE_FILE,
+            EDIT_FILE,
+            MULTI_EDIT,
+            DELETE_FILE,
+            MOVE_FILE,
+            RUN_SHELL,
+            TERMUX_RUN,
+            TERMUX_BG_START,
+            TERMUX_BG_LOGS,
+            TERMUX_BG_STOP,
+            GITHUB_STATUS,
+            GITHUB_PULL,
+            GITHUB_PUSH,
+            GITHUB_CI_STATUS,
+            GITHUB_CI_LOGS,
+            GITHUB_RUN_WORKFLOW,
+            GITHUB_ISSUES,
+            GITHUB_CREATE_PR,
+            GITHUB_CREATE_BRANCH,
+            GITHUB_BRANCHES,
+            GITHUB_COMMITS,
+            GITHUB_COMMIT_DIFF,
+            GITHUB_COMPARE,
+            GITHUB_COMMENT,
+            GITHUB_PR_DIFF,
+            GITHUB_DOWNLOAD_RELEASE,
+            LIST_SKILLS,
+            LOAD_SKILL,
+            FIND_SKILLS,
+            INSTALL_SKILL,
+            SUBMIT_PLAN,
+            RUN_SUBAGENT,
+            VERIFY_PROJECT,
+            ADB_STATUS,
+            ADB_INSTALL,
+            ADB_LOGCAT,
+            ADB_SCREENSHOT,
+            ADB_UI_TREE,
+            ADB_SHELL,
+        )
+    }
+
     val MUTATING_TOOLS = setOf(
         WRITE_FILE, EDIT_FILE, MULTI_EDIT, DELETE_FILE, MOVE_FILE,
         RUN_SHELL, TERMUX_RUN, TERMUX_BG_START, TERMUX_BG_STOP,
@@ -732,16 +790,12 @@ class AgentToolExecutor(
 
     /** Argümanları doğrular ve kullanıcı onayı öncesinde diff/komut önizlemesini hazırlar. */
     suspend fun prepare(toolCallId: String, name: String, rawArgs: String): PreparedToolCall {
-        val args = runCatching {
-            val el = NvidiaApi.JSON.parseToJsonElement(rawArgs.ifBlank { "{}" })
-            el as? JsonObject ?: JsonObject(emptyMap())
-        }.getOrElse {
-            return PreparedToolCall(
-                toolCallId = toolCallId, name = name, args = JsonObject(emptyMap()), rawArgs = rawArgs,
-                summary = name, detail = rawArgs, mutating = AgentTools.isMutating(name),
-                preError = "Geçersiz JSON argümanları: ${it.message}",
-            )
-        }
+        val args = ToolCallRepair.repairArguments(rawArgs) ?: return PreparedToolCall(
+            toolCallId = toolCallId, name = name, args = JsonObject(emptyMap()), rawArgs = rawArgs,
+            summary = name, detail = rawArgs, mutating = AgentTools.isMutating(name),
+            preError = "Argümanlar geçerli JSON nesnesi değil. Aracı tek bir JSON nesnesiyle yeniden çağır, " +
+                "ör. {\"path\": \"src/main.kt\"}. Alınan (ilk 200 karakter): ${rawArgs.take(200)}",
+        )
 
         return try {
             when (name) {
@@ -1493,9 +1547,13 @@ class AgentToolExecutor(
                             preError = if (mcpClient == null) "MCP istemcisi kullanılamıyor." else null,
                         )
                     } else {
+                        val known = AgentTools.ALL_NAMES + mcpTools.map { it.qualifiedName }
+                        val hints = ToolCallRepair.suggest(name, known)
                         PreparedToolCall(
                             toolCallId, name, args, rawArgs, name, name, mutating = false,
-                            preError = "Bilinmeyen araç: $name",
+                            preError = "Bilinmeyen araç: $name." +
+                                if (hints.isNotEmpty()) " Şunu mu demek istedin: ${hints.joinToString()}?" else
+                                    " Yalnızca araç listesindeki adları kullan.",
                         )
                     }
                 }

@@ -31,6 +31,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Adb
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BatterySaver
@@ -728,6 +730,18 @@ private fun TermuxSubPage(settings: AppSettings, vm: SettingsViewModel) {
     val termuxInstalled = remember { TermuxBridge.isTermuxInstalled(context) }
     val termuxPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         runCmdGranted = granted || TermuxBridge.hasRunCommandPermission(context)
+        if (!runCmdGranted) {
+            // İzin penceresi çıkmadıysa (ör. Termux, Kutu'dan sonra kurulduysa) uygulama izin sayfasını aç.
+            vm.termuxStatus = "Hata: İzin verilmedi. Açılan sayfada İzinler → Ek izinler → 'Termux komutu çalıştır' iznini açın. " +
+                "Seçenek görünmüyorsa Kutu'yu Termux'tan sonra yeniden kurmanız gerekir."
+            runCatching {
+                context.startActivity(
+                    android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(android.net.Uri.fromParts("package", context.packageName, null))
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
     }
 
     SettingsCard("Bağlantı & Durum", Icons.Default.Terminal) {
@@ -754,7 +768,10 @@ private fun TermuxSubPage(settings: AppSettings, vm: SettingsViewModel) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 enabled = !vm.termuxTesting && termuxUrlInput.isNotBlank(),
-                onClick = { vm.testTermuxBridge(termuxUrlInput.trim(), settings.termuxToken) },
+                onClick = {
+                    runCmdGranted = TermuxBridge.hasRunCommandPermission(context)
+                    vm.testTermuxBridge(termuxUrlInput.trim(), settings.termuxToken, termuxInstalled, runCmdGranted)
+                },
                 modifier = Modifier.weight(1f),
             ) { Text(if (vm.termuxTesting) "Sınanıyor…" else "Bağlantıyı sına") }
             OutlinedButton(onClick = {
@@ -767,11 +784,31 @@ private fun TermuxSubPage(settings: AppSettings, vm: SettingsViewModel) {
                 Text("Termux")
             }
         }
+        vm.termuxDiagnosis?.let { diag ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                diag.steps.forEach { step ->
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(
+                            if (step.ok) Icons.Default.CheckCircle else Icons.Default.Cancel,
+                            contentDescription = null,
+                            tint = if (step.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp).padding(top = 1.dp),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(step.label, style = MaterialTheme.typography.bodySmall)
+                            if (!step.ok && step.hint.isNotBlank()) {
+                                Text(step.hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        }
         vm.termuxStatus?.let { st ->
             Text(
                 st,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (st.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                color = if (st.startsWith("Hata") || st.contains("güncellenmeli")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
         }
         TextButton(onClick = { showAdvanced = !showAdvanced }) {

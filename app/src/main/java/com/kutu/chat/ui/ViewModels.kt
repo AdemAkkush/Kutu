@@ -942,23 +942,27 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     var termuxTesting by mutableStateOf(false)
     var termuxStatus by mutableStateOf<String?>(null)
 
-    fun testTermuxBridge(url: String, token: String) {
+    var termuxDiagnosis by mutableStateOf<com.kutu.chat.domain.agent.TermuxDiagnosis?>(null)
+
+    fun testTermuxBridge(url: String, token: String, termuxInstalled: Boolean = true, runCommandGranted: Boolean = true) {
         if (termuxTesting) return
         termuxTesting = true
         termuxStatus = null
+        termuxDiagnosis = null
         viewModelScope.launch {
-            runCatching { c.termux.health(url, token, autoWake = true) }
-                .onSuccess { info ->
+            val diag = runCatching { c.termux.diagnose(url, token, termuxInstalled, runCommandGranted) }.getOrNull()
+            termuxDiagnosis = diag
+            val info = diag?.health
+            termuxStatus = when {
+                diag == null -> "Hata: Termux köprüsü denetlenemedi."
+                info != null && diag.allOk -> {
                     val tools = info.tools.keys.sorted().joinToString(", ")
-                    termuxStatus = if (tools.isNotBlank()) {
-                        "Bağlandı · Algılanan araçlar: $tools"
-                    } else {
-                        "Bağlandı · Henüz derleme aracı algılanmadı (ajan gerektiğinde pkg ile kurabilir)."
-                    }
+                    if (tools.isNotBlank()) "Bağlandı · Algılanan araçlar: $tools"
+                    else "Bağlandı · Henüz derleme aracı algılanmadı (ajan gerektiğinde pkg ile kurabilir)."
                 }
-                .onFailure { e ->
-                    termuxStatus = "Hata: ${e.message ?: "Termux köprüsüne bağlanılamadı"}"
-                }
+                info != null -> "Bağlandı, ancak köprü güncellenmeli: ${diag.firstProblem?.hint.orEmpty()}"
+                else -> "Hata: ${diag.firstProblem?.label.orEmpty()} — ${diag.firstProblem?.hint.orEmpty()}"
+            }
             termuxTesting = false
         }
     }

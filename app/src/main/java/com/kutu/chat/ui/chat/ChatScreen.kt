@@ -489,6 +489,8 @@ fun ChatScreen(
                 .navigationBarsPadding()
                 .imePadding(),
         ) {
+            val online = com.kutu.chat.ui.components.rememberIsOnline()
+            com.kutu.chat.ui.components.OfflineBanner(visible = !online)
             activeWorkspace?.let { ws ->
                 val ghLink = remember(ws.uri, vm.workspaceRefreshTick, showGitHubSync) { vm.github.getLink(ws.uri) }
                 WorkspaceStrip(
@@ -536,6 +538,7 @@ fun ChatScreen(
                         onDeleteMessage = { deletingMessage = it },
                         onPruneAfterMessage = { pruningAfterMessage = it },
                         onUndoFeedback = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+                        onOpenSettings = onOpenSettings,
                     )
                 }
             }
@@ -1068,6 +1071,7 @@ private fun MessageList(
     onDeleteMessage: (Long) -> Unit,
     onPruneAfterMessage: (Long) -> Unit,
     onUndoFeedback: (String) -> Unit,
+    onOpenSettings: () -> Unit = {},
 ) {
     val reversed = remember(messages) { messages.asReversed() }
     val listState = rememberLazyListState()
@@ -1186,6 +1190,8 @@ private fun MessageList(
                             onUndoTool = { toolId -> vm.undoToolChange(m.id, toolId, onUndoFeedback) },
                             onPruneAfter = if (!isLast) { { onPruneAfterMessage(m.id) } } else null,
                             workspaceDir = previewWorkspaceDir,
+                            onOpenSettings = onOpenSettings,
+                            onCompact = { vm.compactCurrentChat(onUndoFeedback) },
                         )
                     }
                 }

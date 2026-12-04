@@ -22,6 +22,13 @@ sağlayıcısını/modelini hatırlar.
 - `max_tokens` yerine `max_completion_tokens` isteyen ya da `temperature` kabul etmeyen modellerde istek otomatik onarılıp yinelenir.
 - Yerel sunuculara (`http://192.168.…`) bağlanabilmek için uygulamada şifresiz HTTP'ye izin verilir; hazır sağlayıcıların hepsi HTTPS'tir.
 
+### Güvenilirlik güncellemesi (1.3)
+
+- **Termux köprüsü v2:** zaman aşımında komut ve tüm alt süreçleri (gradle, node…) birlikte sonlandırılır, kısmi çıktı korunur; büyük çıktılar (ekran görüntüsü) taşınabilir; `allow-external-apps = false` satırı artık düzeltilir. Ayarlar → Termux → **Bağlantıyı sına** sorunu adım adım gösterir (kurulu mu, izin, köprü, anahtar, sürüm). Eski köprü algılanınca güncelleme istenir.
+- **ADB:** ekran görüntüsü eski köprüde 16 KB'de kesilip bozuk görüntü "başarılı" sayılıyordu, düzeltildi; `adb` doğrulaması önbelleğe alındı (her araç çağrısında bir tur daha az); port değişince kalan eski "offline" kayıtlar temizlenir.
+- **Ajan araç çağrıları:** adı/argümanı her akış parçasında tekrar gönderen sağlayıcılar, `index` göndermeyenler, argümanı nesne olarak gönderenler (Ollama vb.), ```json çitli / çift kodlanmış / kesilmiş argümanlar, `functions.read_file` gibi ad varyasyonları onarılır. Bilinmeyen araçta en yakın ad önerilir; aynı hatalı çağrı 3 kez tekrarlanınca model uyarılır. Yedek (metin) kipte `<function=…>`, `[TOOL_CALLS]` ve ```json biçimleri de tanınır.
+- **Sohbet ekranı:** hatalar türüne göre (anahtar, istek sınırı, model yok, bağlam taştı, Termux, ADB, ağ, zaman aşımı…) ayrı simge, açıklama ve doğru eylemle gösterilir: *Ayarları aç*, *Sohbeti sıkıştır*, 429'da geri sayımlı *Tekrar dene*. Çevrimdışıyken üstte uyarı şeridi çıkar.
+
 ### Bu sürümde gelenler (1.1)
 
 - Yeni görünüm: marka renkleri, koyu/açık tema, isteğe bağlı duvar kâğıdı renkleri, renkli kod blokları, tarihe göre gruplanan sohbet listesi.
