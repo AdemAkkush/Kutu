@@ -23,6 +23,8 @@ data class AdbEndpoint(
     val host: String,
     val port: Int,
     val serviceName: String = "",
+    /** Uç nokta bu telefonun kendisine mi ait (kendi Wi-Fi IP'si)? */
+    val isLocal: Boolean = false,
 ) {
     val hostPort: String get() = "$host:$port"
 }
@@ -74,14 +76,14 @@ class AdbBridge(
     private val discoverConnectOverride: (suspend () -> List<AdbEndpoint>)? = null,
     private val discoverPairingOverride: (suspend () -> List<AdbEndpoint>)? = null,
 ) {
-    suspend fun discoverConnectEndpoints(timeoutMs: Long = 2_500L): List<AdbEndpoint> {
+    suspend fun discoverConnectEndpoints(timeoutMs: Long = 2_500L, collectAll: Boolean = false): List<AdbEndpoint> {
         discoverConnectOverride?.let { return it() }
-        return discoverMdnsServices(SERVICE_TYPE_CONNECT, timeoutMs)
+        return discoverMdnsServices(SERVICE_TYPE_CONNECT, timeoutMs, collectAll)
     }
 
-    suspend fun discoverPairingEndpoints(timeoutMs: Long = 2_500L): List<AdbEndpoint> {
+    suspend fun discoverPairingEndpoints(timeoutMs: Long = 2_500L, collectAll: Boolean = true): List<AdbEndpoint> {
         discoverPairingOverride?.let { return it() }
-        return discoverMdnsServices(SERVICE_TYPE_PAIRING, timeoutMs)
+        return discoverMdnsServices(SERVICE_TYPE_PAIRING, timeoutMs, collectAll)
     }
 
     /**
@@ -195,13 +197,26 @@ class AdbBridge(
         val combined = listOf(res.stdout, res.stderr).filter { it.isNotBlank() }.joinToString("\n").trim()
         val ok = res.exitCode == 0 && combined.contains("Successfully paired", ignoreCase = true)
         return if (ok) {
-            true to "Eşleştirme başarılı ($target). Şimdi 'Otomatik bul & bağlan' ile bağlanabilirsiniz."
+            true to "Eşleştirme başarılı ($target). Şimdi 'Otomatik bul & bağlan' ile ya da cihaz listesinden bağlanabilirsiniz."
         } else {
-            false to "Eşleştirme başarısız ($target): ${combined.ifBlank { "çıkış kodu ${res.exitCode}" }.take(300)}"
+            val low = combined.lowercase()
+            val why = when {
+                "wrong password" in low || "protocol fault" in low || "failed to authenticate" in low ->
+                    "Kod yanlış ya da süresi dolmuş. Hedef cihazda eşleştirme penceresini yeniden açıp yeni kodu girin."
+                "connection refused" in low ->
+                    "Eşleştirme portu kapalı. Port her pencere açılışında değişir; hedef cihazda gösterilen IP:port'u yeniden girin ya da 'Tara'ya basın."
+                "no route" in low || "timed out" in low || "unreachable" in low ->
+                    "Cihaza ulaşılamıyor. İki cihaz aynı Wi-Fi'da olmalı; misafir ağı/AP izolasyonu cihazların birbirini görmesini engeller."
+                else -> combined.ifBlank { "çıkış kodu ${res.exitCode}" }.take(300)
+            }
+            false to "Eşleştirme başarısız ($target): $why"
         }
     }
 
-    /** Belirli `host:port` hedefine bağlanır (`adb connect`). */
+    /**
+     * Belirli `host:port` hedefine bağlanır (`adb connect`). Yalnızca **bu hedef** hazır olursa başarılı sayılır;
+     * başka bir cihazın bağlı olması yanlışlıkla "bağlandı" denmesine yol açmaz.
+     */
     suspend fun connect(
         termuxUrl: String,
         termuxToken: String,
@@ -211,7 +226,7 @@ class AdbBridge(
             ?: return AdbConnectionResult(
                 ok = false,
                 adbInstalled = true,
-                message = "Geçersiz ADB adresi: '$hostPort' (örnek: 127.0.0.1:41235)",
+                message = "Geçersiz ADB adresi: '$hostPort' (örnek: 192.168.1.42:37115 ya da eski cihazlar için 192.168.1.42)",
             )
         val (installed, msg) = ensureAdbInstalled(termuxUrl, termuxToken, autoInstall = true)
         if (!installed) {
@@ -219,23 +234,22 @@ class AdbBridge(
         }
         val res = termuxExec(termuxUrl, termuxToken, "adb connect ${shellQuote(target)}", timeoutSec = 20)
         val devices = listDevices(termuxUrl, termuxToken)
-        val ready = devices.firstOrNull { it.isReady && it.serial == target }
-            ?: devices.firstOrNull { it.isReady }
+        val entry = devices.firstOrNull { it.serial == target }
         val out = listOf(res.stdout, res.stderr).filter { it.isNotBlank() }.joinToString(" ").trim()
-        return if (ready != null) {
+        return if (entry?.isReady == true) {
             AdbConnectionResult(
                 ok = true,
                 adbInstalled = true,
-                activeSerial = ready.serial,
+                activeSerial = entry.serial,
                 devices = devices,
-                message = "ADB bağlı: ${ready.serial}" + if (ready.model.isNotBlank()) " (${ready.model})" else "",
+                message = "ADB bağlı: ${entry.serial}" + if (entry.model.isNotBlank()) " (${entry.model})" else "",
             )
         } else {
             AdbConnectionResult(
                 ok = false,
                 adbInstalled = true,
                 devices = devices,
-                message = "Bağlanılamadı ($target): ${out.ifBlank { "Cihaz hazır değil; Kablosuz Hata Ayıklama açık ve eşleştirilmiş olmalı." }}",
+                message = "Bağlanılamadı ($target): " + explainConnectFailure(out, entry?.state.orEmpty(), isLocalTarget(target)),
             )
         }
     }
@@ -243,6 +257,9 @@ class AdbBridge(
     /**
      * Bağlı ADB cihazını bulur; yoksa kayıtlı adresi ve mDNS (`_adb-tls-connect._tcp`) üzerinden
      * keşfedilen portları deneyerek otomatik bağlanır.
+     *
+     * Hedef önceliği: [preferredSerial] (ajanın istediği cihaz) → [savedTarget] (Ayarlar'da seçili cihaz) → herhangi biri.
+     * Belirli bir cihaz istenmişse ve ona ulaşılamıyorsa sessizce başka bir cihaza geçilmez.
      */
     suspend fun ensureConnected(
         termuxUrl: String,
@@ -255,19 +272,32 @@ class AdbBridge(
         if (!installed) {
             return AdbConnectionResult(ok = false, adbInstalled = false, message = installMsg)
         }
+        val strict = preferredSerial.isNotBlank()
+        val wanted = preferredSerial.trim().ifBlank { savedTarget.trim() }
+        val wantedNorm = normalizeHostPort(wanted)
 
-        // 1. Halihazırda bağlı hazır cihaz var mı?
-        val current = listDevices(termuxUrl, termuxToken)
-        val existingReady = pickReadyDevice(current, preferredSerial)
-        if (existingReady != null) {
-            return AdbConnectionResult(
+        fun pick(list: List<AdbDeviceInfo>): AdbDeviceInfo? {
+            if (wanted.isNotBlank()) {
+                list.firstOrNull { it.isReady && (it.serial == wanted || it.serial == wantedNorm) }?.let { return it }
+                if (strict) return null
+            }
+            return list.firstOrNull { it.isReady }
+        }
+
+        fun success(dev: AdbDeviceInfo, all: List<AdbDeviceInfo>, prefix: String, discovered: List<AdbEndpoint> = emptyList()) =
+            AdbConnectionResult(
                 ok = true,
                 adbInstalled = true,
-                activeSerial = existingReady.serial,
-                devices = current,
-                message = "ADB bağlı: ${existingReady.serial}" + if (existingReady.model.isNotBlank()) " (${existingReady.model})" else "",
+                activeSerial = dev.serial,
+                devices = all,
+                discoveredEndpoints = discovered,
+                message = "$prefix: ${dev.serial}" + if (dev.model.isNotBlank()) " (${dev.model})" else "",
             )
-        }
+
+        // 1. İstenen cihaz zaten bağlı mı?
+        val current = listDevices(termuxUrl, termuxToken)
+        val wantedReady = if (wanted.isNotBlank()) current.firstOrNull { it.isReady && (it.serial == wanted || it.serial == wantedNorm) } else null
+        if (wantedReady != null) return success(wantedReady, current, "ADB bağlı")
 
         // Kablosuz Hata Ayıklama portu her açılışta değişir; eski "offline" kayıtlar yeni bağlantıyı
         // karıştırmasın diye önce temizlenir.
@@ -277,53 +307,54 @@ class AdbBridge(
             runCatching { termuxExec(termuxUrl, termuxToken, "$cmd >/dev/null 2>&1; true", timeoutSec = 10) }
         }
 
-        // 2. Kayıtlı hedef adresini dene
-        val normalizedSaved = normalizeHostPort(savedTarget)
-        if (normalizedSaved != null) {
-            termuxExec(termuxUrl, termuxToken, "adb connect ${shellQuote(normalizedSaved)}", timeoutSec = 10)
-            val afterSaved = listDevices(termuxUrl, termuxToken)
-            val ready = pickReadyDevice(afterSaved, preferredSerial)
-            if (ready != null) {
-                return AdbConnectionResult(
-                    ok = true,
-                    adbInstalled = true,
-                    activeSerial = ready.serial,
-                    devices = afterSaved,
-                    message = "ADB bağlandı: ${ready.serial}" + if (ready.model.isNotBlank()) " (${ready.model})" else "",
-                )
-            }
+        // 2. İstenen/kayıtlı adres host:port ise doğrudan bağlan.
+        var lastConnectOut = ""
+        if (wantedNorm != null) {
+            val r = termuxExec(termuxUrl, termuxToken, "adb connect ${shellQuote(wantedNorm)}", timeoutSec = 12)
+            lastConnectOut = listOf(r.stdout, r.stderr).joinToString(" ").trim()
+            val after = listDevices(termuxUrl, termuxToken)
+            after.firstOrNull { it.isReady && it.serial == wantedNorm }?.let { return success(it, after, "ADB bağlandı") }
         }
 
-        // 3. mDNS ile Kablosuz Hata Ayıklama portunu otomatik keşfet ve bağlan
-        val discovered = runCatching { discoverConnectEndpoints(2_500L) }.getOrDefault(emptyList())
-        val candidates = LinkedHashSet<String>()
-        for (ep in discovered) {
-            candidates.add("127.0.0.1:${ep.port}")
-            if (ep.host.isNotBlank() && ep.host != "127.0.0.1") {
-                candidates.add(ep.hostPort)
+        // 3. Hedef belirtilmemişse (ya da kayıtlı hedef artık geçersizse) zaten hazır olan bir cihaz yeterli.
+        if (!strict) {
+            pick(current)?.let { return success(it, current, "ADB bağlı") }
+        }
+
+        // 4. mDNS ile Kablosuz Hata Ayıklama portlarını keşfet; her adayı kendi adresiyle dene.
+        val discovered = runCatching { discoverConnectEndpoints(3_000L) }.getOrDefault(emptyList())
+        val wantedHost = wantedNorm?.substringBeforeLast(':')
+        val ordered = discovered.sortedBy { ep ->
+            when {
+                wantedHost != null && (ep.host == wantedHost || (ep.isLocal && isLocalTarget(wantedNorm))) -> 0
+                ep.isLocal -> 1
+                else -> 2
             }
         }
-        for (cand in candidates) {
-            termuxExec(termuxUrl, termuxToken, "adb connect ${shellQuote(cand)}", timeoutSec = 8)
-            val after = listDevices(termuxUrl, termuxToken)
-            val ready = pickReadyDevice(after, preferredSerial)
-            if (ready != null) {
-                return AdbConnectionResult(
-                    ok = true,
-                    adbInstalled = true,
-                    activeSerial = ready.serial,
-                    devices = after,
-                    discoveredEndpoints = discovered,
-                    message = "mDNS ile otomatik bağlandı: ${ready.serial}" + if (ready.model.isNotBlank()) " (${ready.model})" else "",
-                )
+        for (ep in ordered) {
+            if (strict && wantedHost != null && ep.host != wantedHost && !(ep.isLocal && isLocalTarget(wantedNorm))) continue
+            for (cand in connectCandidates(ep)) {
+                val r = termuxExec(termuxUrl, termuxToken, "adb connect ${shellQuote(cand)}", timeoutSec = 8)
+                lastConnectOut = listOf(r.stdout, r.stderr).joinToString(" ").trim()
+                val after = listDevices(termuxUrl, termuxToken)
+                val dev = after.firstOrNull { it.isReady && it.serial == cand }
+                    ?: after.firstOrNull { it.isReady && ep.serviceName.isNotBlank() && it.serial.contains(ep.serviceName) }
+                if (dev != null) return success(dev, after, "mDNS ile otomatik bağlandı", discovered)
             }
         }
 
         val finalDevices = listDevices(termuxUrl, termuxToken)
-        val hint = if (discovered.isEmpty()) {
-            "Aktif Kablosuz Hata Ayıklama portu bulunamadı. Geliştirici Seçenekleri → Kablosuz Hata Ayıklama'yı açın; ilk kez kullanıyorsanız önce eşleştirin (Pair)."
-        } else {
-            "Keşfedilen portlara (${discovered.joinToString { it.hostPort }}) bağlanılamadı. Cihaz henüz Termux ADB ile eşleştirilmemiş olabilir — Ayarlar → Ajan → Kablosuz ADB kartından 6 haneli kodla bir kez eşleştirin."
+        if (!strict) pick(finalDevices)?.let { return success(it, finalDevices, "ADB bağlı", discovered) }
+        val hint = when {
+            strict && wanted.isNotBlank() ->
+                "İstenen cihaza ($wanted) ulaşılamadı: " + explainConnectFailure(lastConnectOut, finalDevices.firstOrNull { it.serial == wantedNorm }?.state.orEmpty(), isLocalTarget(wantedNorm)) +
+                    if (finalDevices.any { it.isReady }) " Bağlı cihazlar: ${finalDevices.filter { it.isReady }.joinToString { it.serial }}" else ""
+            discovered.isEmpty() ->
+                "Aktif Kablosuz Hata Ayıklama portu bulunamadı. Hedef cihazda Geliştirici Seçenekleri → Kablosuz Hata Ayıklama'yı açın ve iki cihazın aynı Wi-Fi ağında olduğundan emin olun. " +
+                    "Eski cihazlar (Android 10 ve altı, TV) mDNS'te görünmez: IP adresini elle girin (port verilmezse 5555)."
+            else ->
+                "Keşfedilen portlara (${discovered.joinToString { it.hostPort }}) bağlanılamadı: " +
+                    explainConnectFailure(lastConnectOut, "", discovered.all { it.isLocal })
         }
         return AdbConnectionResult(
             ok = false,
@@ -333,6 +364,28 @@ class AdbBridge(
             message = hint,
         )
     }
+
+    /** Bir mDNS uç noktası için denenecek `adb connect` adresleri: bu telefonsa önce 127.0.0.1, değilse kendi IP'si. */
+    private fun connectCandidates(ep: AdbEndpoint): List<String> = buildList {
+        if (ep.isLocal) add("127.0.0.1:${ep.port}")
+        if (ep.host.isNotBlank() && ep.host != "127.0.0.1") add(ep.hostPort)
+        // Yerel IP tespiti yanılmış olabilir (IPv6, VPN); bu port yerelde açıksa zaten aynı cihazdır.
+        if (!ep.isLocal) add("127.0.0.1:${ep.port}")
+    }.distinct()
+
+    /** Hedef adres bu telefonu mu gösteriyor (127.0.0.1 ya da telefonun kendi Wi-Fi IP'si)? */
+    fun isLocalTarget(hostPort: String?): Boolean {
+        val host = hostPort?.substringBeforeLast(':')?.trim('[', ']') ?: return false
+        return host == "127.0.0.1" || host == "localhost" || host in localAddresses()
+    }
+
+    private fun localAddresses(): Set<String> = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .mapNotNull { it.hostAddress?.substringBefore('%') }
+            .toSet()
+    }.getOrDefault(emptySet())
 
     suspend fun listDevices(termuxUrl: String, termuxToken: String): List<AdbDeviceInfo> {
         val res = termuxExec(termuxUrl, termuxToken, "adb devices -l", timeoutSec = 15)
@@ -593,7 +646,8 @@ class AdbBridge(
 
     // ---- Android NsdManager (mDNS) Kablosuz Hata Ayıklama Keşfi ----
 
-    private suspend fun discoverMdnsServices(serviceType: String, timeoutMs: Long): List<AdbEndpoint> = withContext(Dispatchers.IO) {
+    private suspend fun discoverMdnsServices(serviceType: String, timeoutMs: Long, collectAll: Boolean = false): List<AdbEndpoint> = withContext(Dispatchers.IO) {
+        val local = localAddresses()
         val ctx = context ?: return@withContext emptyList()
         val nsd = ctx.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return@withContext emptyList()
         val wifi = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -615,6 +669,44 @@ class AdbBridge(
         // doğrudan güvenli yürütücü kullanılır.
         val safeExecutor = java.util.concurrent.Executor { cmd -> runCatching { cmd.run() } }
 
+        fun addFound(host: String, port: Int, name: String) {
+            if (port > 0 && seenKeys.add("$host:$port")) {
+                found.add(AdbEndpoint(host, port, name, isLocal = host == "127.0.0.1" || host in local))
+                firstHit.complete(Unit)
+            }
+        }
+
+        // Android 13 ve altında NsdManager aynı anda tek bir resolveService çağrısını kabul eder
+        // (FAILURE_ALREADY_ACTIVE); bu yüzden ağdaki ikinci cihaz kaybolurdu. Çözümlemeler sıraya alınır.
+        val resolveQueue = ArrayDeque<NsdServiceInfo>()
+        var resolving = false
+        lateinit var resolveNext: () -> Unit
+        val legacyListener = object : NsdManager.ResolveListener {
+            override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) {
+                synchronized(resolveQueue) { resolving = false }
+                resolveNext()
+            }
+            override fun onServiceResolved(info: NsdServiceInfo) {
+                if (!closed.get()) runCatching {
+                    @Suppress("DEPRECATION")
+                    addFound(info.host?.hostAddress?.substringBefore('%') ?: "127.0.0.1", info.port, info.serviceName.orEmpty())
+                }
+                synchronized(resolveQueue) { resolving = false }
+                resolveNext()
+            }
+        }
+        resolveNext = {
+            val next = synchronized(resolveQueue) {
+                if (resolving || closed.get()) null else resolveQueue.removeFirstOrNull()?.also { resolving = true }
+            }
+            if (next != null) {
+                @Suppress("DEPRECATION")
+                runCatching { nsd.resolveService(next, legacyListener) }.onFailure {
+                    synchronized(resolveQueue) { resolving = false }
+                }
+            }
+        }
+
         val discoveryListener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) = Unit
             override fun onDiscoveryStopped(serviceType: String) = Unit
@@ -633,14 +725,10 @@ class AdbBridge(
                             override fun onServiceUpdated(info: NsdServiceInfo) {
                                 if (closed.get()) return
                                 runCatching {
-                                    val host = info.hostAddresses.firstOrNull { !it.isLinkLocalAddress }?.hostAddress
-                                        ?: info.hostAddresses.firstOrNull()?.hostAddress
-                                        ?: "127.0.0.1"
-                                    val port = info.port
-                                    if (port > 0 && seenKeys.add("$host:$port")) {
-                                        found.add(AdbEndpoint(host, port, info.serviceName.orEmpty()))
-                                        firstHit.complete(Unit)
-                                    }
+                                    val addr = info.hostAddresses.firstOrNull { it is java.net.Inet4Address && !it.isLinkLocalAddress }
+                                        ?: info.hostAddresses.firstOrNull { !it.isLinkLocalAddress }
+                                        ?: info.hostAddresses.firstOrNull()
+                                    addFound(addr?.hostAddress?.substringBefore('%') ?: "127.0.0.1", info.port, info.serviceName.orEmpty())
                                 }
                             }
                             override fun onServiceLost() = Unit
@@ -651,25 +739,8 @@ class AdbBridge(
                             nsd.registerServiceInfoCallback(serviceInfo, safeExecutor, cb)
                         }
                     } else {
-                        @Suppress("DEPRECATION")
-                        nsd.resolveService(
-                            serviceInfo,
-                            object : NsdManager.ResolveListener {
-                                override fun onResolveFailed(info: NsdServiceInfo, errorCode: Int) = Unit
-                                override fun onServiceResolved(info: NsdServiceInfo) {
-                                    if (closed.get()) return
-                                    runCatching {
-                                        @Suppress("DEPRECATION")
-                                        val host = info.host?.hostAddress ?: "127.0.0.1"
-                                        val port = info.port
-                                        if (port > 0 && seenKeys.add("$host:$port")) {
-                                            found.add(AdbEndpoint(host, port, info.serviceName.orEmpty()))
-                                            firstHit.complete(Unit)
-                                        }
-                                    }
-                                }
-                            },
-                        )
+                        synchronized(resolveQueue) { resolveQueue.addLast(serviceInfo) }
+                        resolveNext()
                     }
                 }
             }
@@ -680,7 +751,9 @@ class AdbBridge(
             // İlk sonuç gelince kısa bir ek bekleme yapıp diğer arayüzleri de topla; toplam süre timeoutMs'i aşmaz.
             withTimeoutOrNull(timeoutMs) {
                 firstHit.await()
-                kotlinx.coroutines.delay(350)
+                // Ayarlar'daki taramada ağdaki tüm cihazları toplamak için süre sonuna kadar beklenir;
+                // otomatik bağlanmada ilk sonuçtan sonra diğer cihazların gelmesi için kısa bir pay bırakılır.
+                kotlinx.coroutines.delay(if (collectAll) timeoutMs else 900)
             }
         } finally {
             closed.set(true)
@@ -710,6 +783,30 @@ class AdbBridge(
         const val WRONG_ARCH_HINT = "Bulunan adb bu telefonun işlemcisine uygun değil (~/android-sdk/platform-tools/adb masaüstü/x86 sürümü). " +
             "Termux'ta şunu çalıştırın: pkg install -y android-tools && rm -f ~/android-sdk/platform-tools/adb"
 
+        /** `adb connect` çıktısını ve cihaz durumunu kullanıcıya ne yapacağını söyleyen bir cümleye çevirir. */
+        fun explainConnectFailure(output: String, state: String, localTarget: Boolean): String {
+            val o = output.lowercase()
+            return when {
+                state == "unauthorized" ->
+                    "Hedef cihaz bu telefona henüz izin vermedi. Hedef cihazın ekranındaki 'USB hata ayıklamaya izin ver' penceresini onaylayın."
+                "failed to authenticate" in o || "authentication" in o ->
+                    "Cihaz bu telefonla eşleştirilmemiş. 'İlk Eşleştirme' bölümünden hedef cihazın 6 haneli koduyla bir kez eşleştirin."
+                "connection refused" in o ->
+                    if (localTarget) "Port kapalı; Kablosuz Hata Ayıklama kapanmış ya da port değişmiş olabilir. 'Otomatik bul & bağlan'ı deneyin."
+                    else "Port kapalı. Hedef cihazda Kablosuz Hata Ayıklama açık mı? Port her açılışta değişir; ekranında görünen 'IP adresi ve bağlantı noktası'nı girin. Eski cihazlarda önce USB ile 'adb tcpip 5555' gerekir."
+                "no route" in o || "unreachable" in o || "timed out" in o || "timeout" in o ->
+                    "Cihaza ağ üzerinden ulaşılamıyor. İki cihaz aynı Wi-Fi ağında olmalı; misafir ağları ve bazı modemlerdeki 'AP/istemci izolasyonu' cihazların birbirini görmesini engeller. VPN açıksa kapatın."
+                state == "offline" ->
+                    "Cihaz 'offline' görünüyor. Hedef cihazda Kablosuz Hata Ayıklama'yı kapatıp açın, sonra yeniden bağlanın."
+                output.isNotBlank() -> output.take(250)
+                else -> "Cihaz hazır değil; Kablosuz Hata Ayıklama açık ve eşleştirilmiş olmalı."
+            }
+        }
+
+        /** mDNS servis adından okunabilir cihaz adı: "adb-R58N12ABC-xYz12" → "R58N12ABC". */
+        fun deviceLabel(serviceName: String): String =
+            serviceName.removePrefix("adb-").substringBeforeLast('-').ifBlank { serviceName }
+
         /** x86 ikilisini ARM'de çalıştırınca kabuğun verdiği hatalar. */
         fun isWrongArchBinary(output: String): Boolean {
             val o = output.lowercase()
@@ -731,6 +828,8 @@ class AdbBridge(
                 val port = s.toIntOrNull() ?: return null
                 return if (port in 1..65535) "127.0.0.1:$port" else null
             }
+            // Yalnızca IPv4 girildiyse klasik `adb tcpip` portu 5555 varsayılır (Android 10 ve altı, TV'ler).
+            if (Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(s)) return "$s:5555"
             val idx = s.lastIndexOf(':')
             if (idx <= 0 || idx == s.lastIndex) return null
             val host = s.substring(0, idx).trim()

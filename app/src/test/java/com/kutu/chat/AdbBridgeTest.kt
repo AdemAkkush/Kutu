@@ -65,6 +65,79 @@ class AdbBridgeTest {
         assertNull(AdbBridge.normalizeHostPort(""))
         assertNull(AdbBridge.normalizeHostPort("99999"))
         assertNull(AdbBridge.normalizeHostPort("bad host:5555"))
+        // Eski cihazlar/TV: yalnızca IP → 5555
+        assertEquals("192.168.1.60:5555", AdbBridge.normalizeHostPort("192.168.1.60"))
+    }
+
+    @Test
+    fun ensureConnectedPrefersSavedRemoteTargetOverLocalPhone() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                return when {
+                    body.contains("adb version\"") -> execJson(0, "Android Debug Bridge version 1.0.41")
+                    body.contains("adb devices -l") -> execJson(
+                        0,
+                        "List of devices attached\n127.0.0.1:41000 device model:Self\n192.168.1.80:37000 device model:Tablet\n",
+                    )
+                    else -> execJson(0, "ok")
+                }
+            }
+        }
+        val adb = AdbBridge(termux = TermuxBridge(), cacheDir = temp.newFolder("multi"))
+        val res = adb.ensureConnected(server.url("/").toString(), "tok", savedTarget = "192.168.1.80:37000")
+        assertTrue(res.ok)
+        assertEquals("192.168.1.80:37000", res.activeSerial)
+    }
+
+    @Test
+    fun requestedSerialDoesNotSilentlyFallBackToAnotherDevice() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                return when {
+                    body.contains("adb version\"") -> execJson(0, "Android Debug Bridge version 1.0.41")
+                    body.contains("adb connect '192.168.1.90:5555'") ->
+                        execJson(1, "failed to connect to '192.168.1.90:5555': No route to host")
+                    body.contains("adb devices -l") -> execJson(0, "List of devices attached\n127.0.0.1:41000 device model:Self\n")
+                    else -> execJson(0, "ok")
+                }
+            }
+        }
+        val adb = AdbBridge(
+            termux = TermuxBridge(),
+            cacheDir = temp.newFolder("strict"),
+            discoverConnectOverride = { emptyList() },
+        )
+        val res = adb.ensureConnected(server.url("/").toString(), "tok", preferredSerial = "192.168.1.90")
+        assertFalse(res.ok)
+        assertTrue(res.message, res.message.contains("aynı Wi-Fi"))
+    }
+
+    @Test
+    fun manualConnectFailsWhenOnlyAnotherDeviceIsReady() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                return when {
+                    body.contains("adb version\"") -> execJson(0, "Android Debug Bridge version 1.0.41")
+                    body.contains("adb connect") -> execJson(1, "failed to connect to 192.168.1.70:41111: Connection refused")
+                    body.contains("adb devices -l") -> execJson(0, "List of devices attached\n127.0.0.1:41000 device model:Self\n")
+                    else -> execJson(0, "ok")
+                }
+            }
+        }
+        val adb = AdbBridge(termux = TermuxBridge(), cacheDir = temp.newFolder("manual"))
+        val res = adb.connect(server.url("/").toString(), "tok", "192.168.1.70:41111")
+        assertFalse(res.ok)
+        assertTrue(res.message, res.message.contains("Port kapalı"))
+    }
+
+    @Test
+    fun explainsUnauthorizedAndAuthFailures() {
+        assertTrue(AdbBridge.explainConnectFailure("", "unauthorized", false).contains("izin"))
+        assertTrue(AdbBridge.explainConnectFailure("failed to authenticate to 1.2.3.4:5", "", false).contains("eşleştir"))
+        assertEquals("R58N12ABC", AdbBridge.deviceLabel("adb-R58N12ABC-xYz12"))
     }
 
     @Test

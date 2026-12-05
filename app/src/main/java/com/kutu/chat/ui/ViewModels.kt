@@ -999,6 +999,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
                 c.adb.ensureConnected(s.termuxUrl, s.termuxToken, s.adbTarget, autoInstall = true)
             }.onSuccess { res ->
                 if (res.discoveredEndpoints.isNotEmpty()) adbDiscoveredConnect = res.discoveredEndpoints
+                adbDevices = res.devices
                 if (res.ok && res.activeSerial.isNotBlank()) {
                     c.settings.update { it.copy(adbTarget = res.activeSerial, adbEnabled = true) }
                 }
@@ -1015,15 +1016,21 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         adbBusy = true
         adbStatus = "Eşleştirme portu (mDNS) taranıyor…"
         viewModelScope.launch {
-            runCatching { c.adb.discoverPairingEndpoints(3_000L) }
+            runCatching { c.adb.discoverPairingEndpoints(3_500L, collectAll = true) }
                 .onSuccess { list ->
                     adbDiscoveredPairing = list
-                    val first = list.firstOrNull()
+                    // Başka cihazın eşleştirme portu kendi IP'siyle kullanılmalı; 127.0.0.1 yalnızca bu telefon içindir.
+                    val first = list.firstOrNull { !it.isLocal } ?: list.firstOrNull()
                     if (first != null) {
-                        adbPairingHostPort = "127.0.0.1:${first.port}"
-                        adbStatus = "Eşleştirme portu bulundu: 127.0.0.1:${first.port}. 6 haneli kodu girip Eşleştir'e basın."
+                        adbPairingHostPort = pairingAddress(first)
+                        adbStatus = if (list.size > 1) {
+                            "${list.size} cihaz eşleştirme bekliyor. Listeden doğru cihazı seçip kodunu girin."
+                        } else {
+                            "Eşleştirme portu bulundu: ${adbPairingHostPort}. Kodu girip Eşleştir'e basın."
+                        }
                     } else {
-                        adbStatus = "Eşleştirme portu bulunamadı. Kablosuz Hata Ayıklama → 'Eşleştirme kodu ile cihaz eşle' ekranını bölünmüş ekranda açın."
+                        adbStatus = "Eşleştirme portu bulunamadı. Hedef cihazda Kablosuz Hata Ayıklama → 'Eşleştirme kodu ile cihaz eşle' penceresini açın " +
+                            "(bu telefonsa bölünmüş ekranda). Bulunamazsa pencerede yazan IP:port'u elle girin."
                     }
                 }
                 .onFailure { e ->
@@ -1031,6 +1038,37 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
                 }
             adbBusy = false
         }
+    }
+
+    fun pairingAddress(ep: com.kutu.chat.domain.agent.AdbEndpoint): String =
+        if (ep.isLocal) "127.0.0.1:${ep.port}" else ep.hostPort
+
+    var adbDevices by mutableStateOf<List<com.kutu.chat.domain.agent.AdbDeviceInfo>>(emptyList())
+
+    /** Ağdaki Kablosuz Hata Ayıklama cihazlarını ve adb'ye bağlı cihazları birlikte listeler. */
+    fun scanAdbDevices() {
+        if (adbBusy) return
+        val s = c.settings.settings.value
+        adbBusy = true
+        adbStatus = "Ağdaki cihazlar taranıyor…"
+        viewModelScope.launch {
+            val found = runCatching { c.adb.discoverConnectEndpoints(3_500L, collectAll = true) }.getOrDefault(emptyList())
+            adbDiscoveredConnect = found
+            if (s.termuxEnabled && s.termuxUrl.isNotBlank()) {
+                adbDevices = runCatching { c.adb.listDevices(s.termuxUrl, s.termuxToken) }.getOrDefault(emptyList())
+            }
+            adbStatus = when {
+                found.isEmpty() -> "Ağda Kablosuz Hata Ayıklama açık cihaz bulunamadı. Eski cihazlar (Android 10 ve altı, TV) görünmez; IP adresini elle girin."
+                else -> "${found.size} cihaz bulundu. Bağlanmak için birine dokunun."
+            }
+            adbBusy = false
+        }
+    }
+
+    /** Ajan ve araçların kullanacağı etkin cihazı seçer. */
+    fun selectAdbDevice(serial: String) {
+        c.settings.update { it.copy(adbTarget = serial, adbEnabled = true) }
+        adbStatus = "✓ Etkin cihaz: $serial"
     }
 
     fun pairAdb(hostPort: String, code: String) {
@@ -1069,6 +1107,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
                     if (res.ok && res.activeSerial.isNotBlank()) {
                         c.settings.update { it.copy(adbTarget = res.activeSerial, adbEnabled = true) }
                     }
+                    adbDevices = res.devices
                     adbStatus = if (res.ok) "✓ ${res.message}" else "Hata: ${res.message}"
                 }
                 .onFailure { e ->

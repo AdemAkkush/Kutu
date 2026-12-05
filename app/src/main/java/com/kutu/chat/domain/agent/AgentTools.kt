@@ -2566,12 +2566,17 @@ class AgentToolExecutor(
                 conn.devices.forEach { d ->
                     append("- ${d.serial} [${d.state}]")
                     if (d.model.isNotBlank()) append(" (${d.model})")
+                    if (d.serial == conn.activeSerial) append(" ← etkin")
+                    if (bridge.isLocalTarget(d.serial)) append(" · bu telefon")
                     append('\n')
+                }
+                if (conn.devices.count { it.isReady } > 1) {
+                    append("\nBirden fazla cihaz bağlı: belirli bir cihazda çalışmak için ADB araçlarına `serial` parametresini ver.\n")
                 }
             }
             if (conn.discoveredEndpoints.isNotEmpty()) {
-                append("\nmDNS ile bulunan portlar: ")
-                append(conn.discoveredEndpoints.joinToString { it.hostPort })
+                append("\nmDNS ile bulunan cihazlar: ")
+                append(conn.discoveredEndpoints.joinToString { (if (it.isLocal) "bu telefon " else "") + it.hostPort })
                 append('\n')
             }
         }.trim()

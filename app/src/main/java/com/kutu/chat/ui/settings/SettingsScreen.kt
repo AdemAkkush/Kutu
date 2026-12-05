@@ -31,6 +31,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Adb
@@ -921,8 +923,8 @@ private fun AdbSubPage(settings: AppSettings, vm: SettingsViewModel, onOpenTermu
             OutlinedTextField(
                 value = adbTargetInput,
                 onValueChange = { adbTargetInput = it; vm.update { s -> s.copy(adbTarget = it.trim()) } },
-                label = { Text("Manuel port (opsiyonel)") },
-                placeholder = { Text("127.0.0.1:41235") },
+                label = { Text("Cihaz adresi (IP:port)") },
+                placeholder = { Text("192.168.1.42:37115") },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
@@ -932,6 +934,12 @@ private fun AdbSubPage(settings: AppSettings, vm: SettingsViewModel, onOpenTermu
                 modifier = Modifier.padding(top = 6.dp),
             ) { Text("Bağlan") }
         }
+        Text(
+            "Başka bir cihaz için: o cihazda Kablosuz Hata Ayıklama ekranındaki 'IP adresi ve bağlantı noktası'nı yazın. " +
+                "Eski cihazlar/TV'ler için yalnızca IP yeterli (5555).",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         vm.adbStatus?.let { status ->
             Text(
                 status,
@@ -941,10 +949,69 @@ private fun AdbSubPage(settings: AppSettings, vm: SettingsViewModel, onOpenTermu
         }
     }
 
+    SettingsCard("Cihazlar", Icons.Default.Devices) {
+        OutlinedButton(
+            onClick = { vm.scanAdbDevices() },
+            enabled = !vm.adbBusy,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (vm.adbBusy) "Taranıyor…" else "Ağdaki cihazları tara") }
+
+        val connected = vm.adbDevices
+        if (connected.isNotEmpty()) {
+            Text("Bağlı cihazlar", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            connected.forEach { d ->
+                val active = d.serial == settings.adbTarget
+                AdbDeviceRow(
+                    title = d.model.ifBlank { d.serial }.replace('_', ' '),
+                    subtitle = buildString {
+                        append(d.serial)
+                        append(" · ")
+                        append(
+                            when (d.state) {
+                                "device" -> "hazır"
+                                "unauthorized" -> "izin bekliyor (hedef cihazda onaylayın)"
+                                "offline" -> "çevrimdışı"
+                                else -> d.state
+                            },
+                        )
+                    },
+                    badge = if (active) "Etkin" else null,
+                    actionLabel = if (!active && d.isReady) "Seç" else null,
+                    onAction = { vm.selectAdbDevice(d.serial) },
+                )
+            }
+        }
+
+        val endpoints = vm.adbDiscoveredConnect
+        if (endpoints.isNotEmpty()) {
+            Text("Ağda bulunanlar", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            endpoints.forEach { ep ->
+                val addr = if (ep.isLocal) "127.0.0.1:${ep.port}" else ep.hostPort
+                val already = connected.any { it.isReady && it.serial == addr }
+                AdbDeviceRow(
+                    title = if (ep.isLocal) "Bu telefon" else AdbBridge.deviceLabel(ep.serviceName).ifBlank { ep.host },
+                    subtitle = ep.hostPort,
+                    badge = if (already) "Bağlı" else null,
+                    actionLabel = if (already) null else "Bağlan",
+                    onAction = { vm.connectAdb(addr) },
+                )
+            }
+        }
+        if (connected.isEmpty() && endpoints.isEmpty()) {
+            Text(
+                "Tarama, aynı Wi-Fi ağında Kablosuz Hata Ayıklaması açık telefon/tabletleri bulur. Misafir ağlarında ve 'AP izolasyonu' açık modemlerde cihazlar birbirini göremez.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
     SettingsCard("İlk Eşleştirme (Tek Seferlik)", Icons.AutoMirrored.Filled.OpenInNew) {
         Text(
-            "1) Geliştirici Seçenekleri → Kablosuz Hata Ayıklama → 'Eşleştirme kodu ile cihaz eşle' ekranını bölünmüş ekranda açın.\n" +
-                "2) Aşağıdan 'Tara'ya basın, 6 haneli kodu yazıp 'Eşleştir'e dokunun.",
+            "1) Hedef cihazda Geliştirici Seçenekleri → Kablosuz Hata Ayıklama → 'Eşleştirme kodu ile cihaz eşle' penceresini açın " +
+                "(hedef bu telefonsa bölünmüş ekranda).\n" +
+                "2) 'Tara'ya basın ya da pencerede yazan IP:port'u girin, 6 haneli kodu yazıp 'Eşleştir'e dokunun.\n" +
+                "Kod ve port, pencere her açıldığında değişir.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -963,8 +1030,8 @@ private fun AdbSubPage(settings: AppSettings, vm: SettingsViewModel, onOpenTermu
             OutlinedTextField(
                 value = vm.adbPairingHostPort,
                 onValueChange = { vm.adbPairingHostPort = it },
-                label = { Text("Eşleştirme portu") },
-                placeholder = { Text("127.0.0.1:37421") },
+                label = { Text("Eşleştirme adresi (IP:port)") },
+                placeholder = { Text("192.168.1.42:38725") },
                 singleLine = true,
                 modifier = Modifier.weight(1f),
             )
@@ -973,6 +1040,18 @@ private fun AdbSubPage(settings: AppSettings, vm: SettingsViewModel, onOpenTermu
                 enabled = !vm.adbBusy,
                 modifier = Modifier.padding(top = 6.dp),
             ) { Text("Tara") }
+        }
+        if (vm.adbDiscoveredPairing.size > 1) {
+            vm.adbDiscoveredPairing.forEach { ep ->
+                val addr = vm.pairingAddress(ep)
+                AdbDeviceRow(
+                    title = if (ep.isLocal) "Bu telefon" else AdbBridge.deviceLabel(ep.serviceName).ifBlank { ep.host },
+                    subtitle = ep.hostPort,
+                    badge = if (vm.adbPairingHostPort == addr) "Seçili" else null,
+                    actionLabel = if (vm.adbPairingHostPort == addr) null else "Seç",
+                    onAction = { vm.adbPairingHostPort = addr },
+                )
+            }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
@@ -988,6 +1067,46 @@ private fun AdbSubPage(settings: AppSettings, vm: SettingsViewModel, onOpenTermu
                 enabled = !vm.adbBusy && settings.termuxEnabled && vm.adbPairingHostPort.isNotBlank() && vm.adbPairingCode.length >= 4,
                 modifier = Modifier.padding(top = 6.dp),
             ) { Text("Eşleştir") }
+        }
+    }
+}
+
+@Composable
+private fun AdbDeviceRow(
+    title: String,
+    subtitle: String,
+    badge: String?,
+    actionLabel: String?,
+    onAction: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Default.PhoneAndroid, contentDescription = null, modifier = Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            }
+            if (badge != null) {
+                Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                    Text(
+                        badge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (actionLabel != null) {
+                TextButton(onClick = onAction) { Text(actionLabel) }
+            }
         }
     }
 }
