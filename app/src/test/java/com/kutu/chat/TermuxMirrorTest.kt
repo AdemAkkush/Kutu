@@ -5,6 +5,7 @@ import com.kutu.chat.domain.agent.TermuxBridge
 import com.kutu.chat.domain.agent.TermuxMirror
 import java.io.File
 import java.net.ServerSocket
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -101,5 +102,31 @@ class TermuxMirrorTest {
         }
         assertFalse(File(home, "kacak.txt").exists())
         assertTrue(e.isFailure || !File(home, "kacak.txt").exists())
+    }
+
+    @Test fun streamsOutputLiveAndCanBeStopped() = runBlocking {
+        val bridge = TermuxBridge()
+        val chunks = java.util.Collections.synchronizedList(ArrayList<String>())
+        val res = bridge.exec(url, "tok", "echo bir; sleep 0.4; echo iki >&2; sleep 0.4; echo üç; exit 3", "", 30, onOutput = { chunks += it })
+        assertEquals(3, res.exitCode)
+        assertEquals("bir\nüç\n", res.stdout)
+        assertEquals("iki\n", res.stderr)
+        assertTrue("parça parça gelmeli: $chunks", chunks.size >= 3)
+
+        // Durdur: komut sonsuz döngüde; durdurulunca hızlıca sonuç döner ve süreç öldürülür.
+        val live = com.kutu.chat.domain.agent.TermuxLiveCommand()
+        val marker = File(home, "alive.txt")
+        val t0 = System.currentTimeMillis()
+        val job = kotlinx.coroutines.GlobalScope.launch { kotlinx.coroutines.delay(1200); live.stop() }
+        val stopped = bridge.exec(url, "tok", "while true; do date +%s%N > ${marker.absolutePath}; echo tik; sleep 0.2; done", "", 60, onOutput = {}, live = live)
+        job.join()
+        assertTrue("çabuk dönmeli", System.currentTimeMillis() - t0 < 5000)
+        assertEquals(-1, stopped.exitCode)
+        assertTrue(stopped.stderr, stopped.stderr.contains("durduruldu"))
+        assertTrue(stopped.stdout.contains("tik"))
+        Thread.sleep(800)
+        val before = marker.readText()
+        Thread.sleep(800)
+        assertEquals("süreç durdurulduktan sonra çalışmamalı", before, marker.readText())
     }
 }

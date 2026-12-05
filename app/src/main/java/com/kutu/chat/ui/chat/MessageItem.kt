@@ -215,6 +215,7 @@ fun AssistantMessage(
     onAnswerQuestion: (String) -> Unit = {},
     onRespondPlan: (PlanDecision) -> Unit = {},
     onUndoTool: (String) -> Unit = {},
+    onStopCommand: (() -> Unit)? = null,
     onPruneAfter: (() -> Unit)? = null,
     workspaceDir: java.io.File? = null,
     onOpenSettings: (() -> Unit)? = null,
@@ -319,6 +320,7 @@ fun AssistantMessage(
                 onAnswerQuestion = onAnswerQuestion,
                 onRespondPlan = onRespondPlan,
                 onUndo = onUndoTool,
+                onStopCommand = if (streaming) onStopCommand else null,
             )
             }
         }

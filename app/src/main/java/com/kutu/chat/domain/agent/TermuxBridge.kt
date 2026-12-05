@@ -63,6 +63,21 @@ data class TermuxExecResponse(
     val truncated: Boolean = false,
 )
 
+/**
+ * Çalışan bir köprü komutunu dışarıdan durdurmak için tutamaç (araç kartındaki "Durdur").
+ * [stop] HTTP çağrısını iptal eder; köprü bağlantının koptuğunu görünce komutu alt süreçleriyle birlikte öldürür.
+ */
+class TermuxLiveCommand {
+    @Volatile var stopped: Boolean = false
+        private set
+    @Volatile internal var call: okhttp3.Call? = null
+
+    fun stop() {
+        stopped = true
+        call?.cancel()
+    }
+}
+
 @Serializable
 data class TermuxBgProcess(
     val id: String = "",
@@ -127,13 +142,105 @@ class TermuxBridge(
         timeoutSec: Int = 180,
         autoWake: Boolean = true,
         maxStdout: Int = DEFAULT_MAX_STDOUT,
+        /** Verilirse çıktı geldikçe (parça parça) çağrılır; köprü v6+ akış kipini kullanır. */
+        onOutput: ((String) -> Unit)? = null,
+        live: TermuxLiveCommand? = null,
     ): TermuxExecResponse = withContext(Dispatchers.IO) {
         ShellRunner.checkDangerous(command)?.let {
             return@withContext TermuxExecResponse(exitCode = -1, stderr = it)
         }
-        withAutoWake(baseUrl, token, autoWake) {
-            execOnce(baseUrl, token, command, cwd, timeoutSec, maxStdout)
+        if (onOutput == null && live == null) {
+            return@withContext withAutoWake(baseUrl, token, autoWake) {
+                execOnce(baseUrl, token, command, cwd, timeoutSec, maxStdout)
+            }
         }
+        val job = coroutineContext[kotlinx.coroutines.Job]
+        val handle = live ?: TermuxLiveCommand()
+        val cancelHook = job?.invokeOnCompletion { if (it != null) handle.call?.cancel() }
+        try {
+            withAutoWake(baseUrl, token, autoWake) {
+                execStreamOnce(baseUrl, token, command, cwd, timeoutSec, maxStdout, onOutput ?: {}, handle)
+            }
+        } finally {
+            cancelHook?.dispose()
+        }
+    }
+
+    private fun execStreamOnce(
+        baseUrl: String,
+        token: String,
+        command: String,
+        cwd: String,
+        timeoutSec: Int,
+        maxStdout: Int,
+        onOutput: (String) -> Unit,
+        live: TermuxLiveCommand,
+    ): TermuxExecResponse {
+        val safeTimeout = timeoutSec.coerceIn(5, 600)
+        val payload = buildJsonObject {
+            put("command", command)
+            if (cwd.isNotBlank()) put("cwd", cwd)
+            put("timeoutSec", safeTimeout)
+            put("maxStdout", maxStdout.coerceIn(1_000, MAX_STDOUT_LIMIT))
+            put("stream", true)
+        }.toString()
+        val req = Request.Builder()
+            .url(baseUrl.trim().trimEnd('/') + "/exec")
+            .header("X-Kutu-Token", token.trim())
+            .post(payload.toRequestBody(JSON_MEDIA))
+            .build()
+        // Akışta köprü en geç 2 sn'de bir sinyal yollar; eski köprü ise tüm süre boyunca susar.
+        val call = client.newBuilder().readTimeout((safeTimeout + 20).toLong(), TimeUnit.SECONDS).build().newCall(req)
+        live.call = call
+        val t0 = System.currentTimeMillis()
+        val out = StringBuilder()
+        val err = StringBuilder()
+        fun stoppedResponse() = TermuxExecResponse(
+            exitCode = -1,
+            stdout = out.toString().takeLast(maxStdout),
+            stderr = (err.toString().takeLast(6000) + "\nKomut kullanıcı tarafından durduruldu.").trim(),
+            durationMs = System.currentTimeMillis() - t0,
+        )
+        if (live.stopped) return stoppedResponse()
+        try {
+            call.execute().use { res ->
+                if (!res.isSuccessful) {
+                    throw IOException("Termux köprüsü hatası (${res.code}): ${res.body?.string().orEmpty().take(300)}")
+                }
+                val source = res.body?.source() ?: throw IOException("Termux köprüsü boş yanıt döndü.")
+                while (true) {
+                    val line = source.readUtf8Line() ?: break
+                    if (line.isBlank()) continue
+                    val obj = runCatching { NvidiaApi.JSON.parseToJsonElement(line) as? kotlinx.serialization.json.JsonObject }.getOrNull() ?: continue
+                    val type = (obj["t"] as? kotlinx.serialization.json.JsonPrimitive)?.content
+                    when (type) {
+                        "o", "e" -> {
+                            val d = (obj["d"] as? kotlinx.serialization.json.JsonPrimitive)?.content.orEmpty()
+                            val sb = if (type == "o") out else err
+                            sb.append(d)
+                            if (sb.length > maxStdout * 2) sb.delete(0, sb.length - maxStdout)
+                            onOutput(d)
+                        }
+                        "h" -> Unit
+                        // "end" (v6+) ya da akışı bilmeyen eski köprünün tek seferlik yanıtı
+                        else -> return NvidiaApi.JSON.decodeFromJsonElement(TermuxExecResponse.serializer(), obj)
+                    }
+                }
+            }
+        } catch (e: IOException) {
+            if (live.stopped) return stoppedResponse()
+            if (out.isEmpty() && err.isEmpty()) throw e
+            return TermuxExecResponse(
+                exitCode = -1,
+                stdout = out.toString().takeLast(maxStdout),
+                stderr = (err.toString().takeLast(6000) + "\nKöprü bağlantısı komut bitmeden koptu: ${e.message}").trim(),
+                durationMs = System.currentTimeMillis() - t0,
+            )
+        } finally {
+            live.call = null
+        }
+        if (live.stopped) return stoppedResponse()
+        throw IOException("unexpected end of stream (köprü sonuç göndermeden kapandı)")
     }
 
     /**
@@ -431,7 +538,7 @@ class TermuxBridge(
     companion object {
         const val DEFAULT_URL = "http://127.0.0.1:8765"
         /** Uygulamanın beklediği köprü betiği sürümü (bridgeSetupCommand içindeki BRIDGE_VERSION ile aynı olmalı). */
-        const val BRIDGE_VERSION = 5
+        const val BRIDGE_VERSION = 6
         const val DEFAULT_MAX_STDOUT = 16_000
         /** Ekran görüntüsü gibi base64 çıktılar için üst sınır (~8 MB). */
         const val MAX_STDOUT_LIMIT = 8_000_000
@@ -532,7 +639,7 @@ sed -i '/^[[:space:]]*#*[[:space:]]*allow-external-apps/d' ~/.termux/termux.prop
 echo 'allow-external-apps = true' >> ~/.termux/termux.properties && \
 (command -v termux-reload-settings >/dev/null 2>&1 && termux-reload-settings || true) && \
 cat <<'PYEOF' > ~/kutu-bridge.py
-import base64, json, os, signal, shutil, subprocess, time
+import base64, codecs, json, os, queue, signal, shutil, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = "$token"
@@ -692,6 +799,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             timeout = min(max(int(req.get("timeoutSec", 180)), 5), 600)
             max_out = min(max(int(req.get("maxStdout", 16000)), 1000), 8000000)
+            if req.get("stream"):
+                self._exec_stream(cmd, cwd, timeout, max_out)
+                return
             t0 = time.time()
             # Kendi süreç grubunda başlat: zaman aşımında tüm alt süreçler (gradle, node...) birlikte öldürülür.
             p = subprocess.Popen(cmd, shell=True, cwd=cwd, env=build_env(), stdin=subprocess.DEVNULL,
@@ -777,6 +887,79 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, bg_info(bid, 30))
         else:
             self._json(404, {"error": "not found"})
+
+    def _exec_stream(self, cmd, cwd, timeout, max_out):
+        # Ciktiyi satir satir (NDJSON) akitir: {"t":"o"|"e","d":metin}, bos anlarda {"t":"h"}, sonda {"t":"end",...}.
+        # Uygulama baglantiyi kapatirsa (Durdur) yazma hatasi alinir ve komut alt surecleriyle birlikte sonlandirilir.
+        t0 = time.time()
+        p = subprocess.Popen(cmd, shell=True, cwd=cwd, env=build_env(), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        q = queue.Queue()
+        def pump(pipe, tag):
+            try:
+                while True:
+                    chunk = os.read(pipe.fileno(), 8192)
+                    if not chunk: break
+                    q.put((tag, chunk))
+            except Exception:
+                pass
+            q.put((tag, None))
+        for pipe, tag in ((p.stdout, "o"), (p.stderr, "e")):
+            threading.Thread(target=pump, args=(pipe, tag), daemon=True).start()
+        limits = {"o": max_out, "e": 8000}
+        bufs = {"o": bytearray(), "e": bytearray()}
+        decs = {"o": codecs.getincrementaldecoder("utf-8")("replace"), "e": codecs.getincrementaldecoder("utf-8")("replace")}
+        def kill():
+            try: os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+            except Exception:
+                try: p.kill()
+                except Exception: pass
+        def send(obj):
+            self.wfile.write((json.dumps(obj) + "\n").encode("utf-8"))
+            self.wfile.flush()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.end_headers()
+        open_pipes, timed_out, last = 2, False, time.time()
+        try:
+            while open_pipes > 0:
+                if time.time() - t0 > timeout:
+                    timed_out = True
+                    kill()
+                    break
+                try:
+                    item = q.get(timeout=1.0)
+                except queue.Empty:
+                    if time.time() - last > 2:
+                        send({"t": "h"}); last = time.time()
+                    continue
+                pending = {"o": "", "e": ""}
+                size = 0
+                while item is not None:
+                    tag, chunk = item
+                    if chunk is None:
+                        open_pipes -= 1
+                    else:
+                        b = bufs[tag]; b += chunk
+                        if len(b) > limits[tag]: del b[:len(b) - limits[tag]]
+                        pending[tag] += decs[tag].decode(chunk)
+                        size += len(chunk)
+                    if size > 65536: break
+                    try: item = q.get_nowait()
+                    except queue.Empty: item = None
+                for tag in ("o", "e"):
+                    if pending[tag]:
+                        send({"t": tag, "d": pending[tag]}); last = time.time()
+            try: p.wait(timeout=5)
+            except Exception: kill()
+            out = bufs["o"].decode("utf-8", "replace")
+            err = bufs["e"].decode("utf-8", "replace")
+            if timed_out:
+                err = (err[-7000:] + "\nZaman asimi (" + str(timeout) + "s): komut ve alt surecleri sonlandirildi.").strip()
+            send({"t": "end", "exitCode": -1 if timed_out else p.returncode, "stdout": out, "stderr": err,
+                  "timedOut": timed_out, "truncated": False, "durationMs": int((time.time() - t0) * 1000)})
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            kill()
 
     def log_message(self, fmt, *args): pass
 

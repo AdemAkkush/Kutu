@@ -1251,6 +1251,7 @@ private fun MessageList(
                             onAnswerQuestion = vm::answerQuestion,
                             onRespondPlan = vm::respondPlan,
                             onUndoTool = { toolId -> vm.undoToolChange(m.id, toolId, onUndoFeedback) },
+                            onStopCommand = vm::stopCommand,
                             onPruneAfter = if (!isLast) { { onPruneAfterMessage(m.id) } } else null,
                             workspaceDir = previewWorkspaceDir,
                             onOpenSettings = onOpenSettings,

@@ -835,6 +835,29 @@ class AgentToolExecutor(
     /** Termux komutlarını projenin Termux içindeki aynasında çalıştırır (null = doğrudan proje klasöründe). */
     private val termuxMirror: TermuxMirror? = null,
 ) {
+    /** Termux komutunun çıktısı geldikçe çağrılır (araç kartında canlı gösterim). Motor her araçtan önce ayarlar. */
+    @Volatile var liveOutput: ((String) -> Unit)? = null
+
+    @Volatile private var liveCommand: TermuxLiveCommand? = null
+
+    /** Çalışan Termux komutunu durdurur; ajan "kullanıcı durdurdu" sonucuyla devam eder. */
+    fun stopLiveCommand(): Boolean {
+        val c = liveCommand ?: return false
+        c.stop()
+        return true
+    }
+
+    private suspend fun bridgeExec(bridge: TermuxBridge, command: String, cwd: String, timeoutSec: Int): TermuxExecResponse {
+        val sink = liveOutput
+        val handle = TermuxLiveCommand()
+        liveCommand = handle
+        return try {
+            bridge.exec(termuxUrl, termuxToken, command, cwd, timeoutSec, onOutput = sink, live = handle)
+        } finally {
+            if (liveCommand === handle) liveCommand = null
+        }
+    }
+
     /** Ajan sistem mesajında gösterilecek ayna klasörü (boş = ayna kapalı). */
     val termuxMirrorRoot: String
         get() = if (termuxMirror != null && termuxBridge != null) termuxMirror.rootFor(workspaceUri, workspaceName) else ""
@@ -858,18 +881,18 @@ class AgentToolExecutor(
         if (mirror != null && relative != null) {
             try {
                 val (res, report) = mirror.runSynced(backend, workspaceUri, workspaceName, termuxUrl, termuxToken) { root ->
-                    bridge.exec(termuxUrl, termuxToken, command, if (relative.isEmpty()) root else "$root/$relative", timeoutSec)
+                    bridgeExec(bridge, command, if (relative.isEmpty()) root else "$root/$relative", timeoutSec)
                 }
                 return res to report.summary()
             } catch (e: java.io.IOException) {
                 if ("eski sürüm" !in e.message.orEmpty()) throw e
                 val defaultCwd = nativePath.takeIf { it.startsWith("/storage/") || it.startsWith("/sdcard/") }.orEmpty()
-                val res = bridge.exec(termuxUrl, termuxToken, command, if (relative.isEmpty()) defaultCwd else cwd, timeoutSec)
+                val res = bridgeExec(bridge, command, if (relative.isEmpty()) defaultCwd else cwd, timeoutSec)
                 return res to "[Not] Termux köprüsü eski: proje aynası için Ayarlar → Termux → 'Köprüyü güncelle'. Komut doğrudan proje klasöründe çalıştı."
             }
         }
         val defaultCwd = nativePath.takeIf { it.startsWith("/storage/") || it.startsWith("/sdcard/") }.orEmpty()
-        return bridge.exec(termuxUrl, termuxToken, command, if (cwd.isBlank()) defaultCwd else cwd, timeoutSec) to ""
+        return bridgeExec(bridge, command, if (cwd.isBlank()) defaultCwd else cwd, timeoutSec) to ""
     }
 
     private fun JsonObject.str(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()

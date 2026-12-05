@@ -130,6 +130,8 @@ class ChatEngine(
     val events: SharedFlow<EngineEvent> = _events.asSharedFlow()
 
     private val jobs = ConcurrentHashMap<Long, Job>()
+    /** O an araç çalıştıran yürütücüler (Termux komutunu "Durdur" için). */
+    private val liveExecutors = ConcurrentHashMap<Long, AgentToolExecutor>()
     private val pendingApprovals = ConcurrentHashMap<Long, CompletableDeferred<ApprovalDecision>>()
     private val pendingQuestions = ConcurrentHashMap<Long, CompletableDeferred<String>>()
     private val pendingPlans = ConcurrentHashMap<Long, CompletableDeferred<PlanDecision>>()
@@ -389,6 +391,9 @@ class ChatEngine(
         pendingPlans.remove(chatId)?.cancel()
         jobs[chatId]?.cancel()
     }
+
+    /** Yalnızca çalışan Termux komutunu durdurur; ajan turu devam eder. */
+    fun stopCommand(chatId: Long): Boolean = liveExecutors[chatId]?.stopLiveCommand() ?: false
 
     fun stopAll() {
         pendingApprovals.values.forEach { it.cancel() }
@@ -1343,7 +1348,29 @@ class ChatEngine(
                             toolRecords[recordIdx] = toolRecords[recordIdx].copy(status = ToolStatus.RUNNING)
                             notice = "${AgentTools.displayTitle(call.function.name)} çalışıyor…"
                             publish()
-                            val res = executor.execute(prepared)
+                            // Termux çıktısı geldikçe karta yansıt (en fazla ~4 kez/sn).
+                            val liveBuf = StringBuilder()
+                            var lastLivePush = 0L
+                            executor.liveOutput = { chunk ->
+                                val tail = synchronized(liveBuf) {
+                                    liveBuf.append(chunk)
+                                    if (liveBuf.length > 8000) liveBuf.delete(0, liveBuf.length - 6000)
+                                    liveBuf.toString()
+                                }
+                                val now = System.currentTimeMillis()
+                                if (now - lastLivePush > 250) {
+                                    lastLivePush = now
+                                    toolRecords[recordIdx] = toolRecords[recordIdx].copy(output = tail)
+                                    publish()
+                                }
+                            }
+                            liveExecutors[chatId] = executor
+                            val res = try {
+                                executor.execute(prepared)
+                            } finally {
+                                executor.liveOutput = null
+                                liveExecutors.remove(chatId)
+                            }
                             if (res.ok && AgentTools.isCodeModifyingTool(call.function.name)) {
                                 modifiedCodeInTurn = true
                             }

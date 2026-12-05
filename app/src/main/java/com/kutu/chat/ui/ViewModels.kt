@@ -577,6 +577,10 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
         searchQuery = ""
     }
 
+    fun stopCommand() {
+        currentChatId.value?.let { c.engine.stopCommand(it) }
+    }
+
     fun stop() {
         currentChatId.value?.let { c.engine.stop(it) }
     }

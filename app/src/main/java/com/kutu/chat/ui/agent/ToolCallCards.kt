@@ -324,6 +324,7 @@ fun ToolCallList(
     onAnswerQuestion: (String) -> Unit = {},
     onRespondPlan: (PlanDecision) -> Unit = {},
     onUndo: (String) -> Unit,
+    onStopCommand: (() -> Unit)? = null,
 ) {
     if (events.isEmpty()) return
     val grouped = remember(events, pendingApproval?.toolCallId, pendingQuestion?.toolCallId, pendingPlan?.toolCallId) {
@@ -401,6 +402,7 @@ fun ToolCallList(
                         )
                         categorizeTool(record.name) == ToolCategory.TERMINAL -> TerminalToolCard(
                             record = record,
+                            onStop = onStopCommand?.takeIf { record.status == ToolStatus.RUNNING && record.name == AgentTools.TERMUX_RUN },
                         )
                         categorizeTool(record.name) == ToolCategory.FILE_EDIT -> {
                             FileChangeToolCard(
@@ -911,7 +913,7 @@ private fun ApprovalActionCard(
 
 /** 2. Terminal / Termux Konsol Kartı — koyu konsol penceresi, çıkış kodu rozeti, stdout/stderr ayrımı ve kopyala düğmesi. */
 @Composable
-private fun TerminalToolCard(record: AgentToolRecord) {
+private fun TerminalToolCard(record: AgentToolRecord, onStop: (() -> Unit)? = null) {
     var expanded by remember(record.id) {
         mutableStateOf(record.status == ToolStatus.ERROR || record.status == ToolStatus.RUNNING)
     }
@@ -974,11 +976,29 @@ private fun TerminalToolCard(record: AgentToolRecord) {
                     modifier = Modifier.weight(1f),
                 )
                 when (record.status) {
-                    ToolStatus.RUNNING -> CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        strokeWidth = 2.dp,
-                        color = accentCyan,
-                    )
+                    ToolStatus.RUNNING -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = accentCyan,
+                        )
+                        if (onStop != null) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = errRed.copy(alpha = 0.16f),
+                                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onStop),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Icon(Icons.Default.Stop, contentDescription = null, tint = errRed, modifier = Modifier.size(12.dp))
+                                    Text("Durdur", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = errRed)
+                                }
+                            }
+                        }
+                    }
                     ToolStatus.COMPLETED -> StatusChip("✓", okGreen)
                     ToolStatus.ERROR -> StatusChip("Hata", errRed)
                     ToolStatus.REJECTED -> StatusChip("Red", termMuted)
@@ -1020,13 +1040,23 @@ private fun TerminalToolCard(record: AgentToolRecord) {
                     }
                     if (record.output.isNotBlank()) {
                         HorizontalDivider(color = Color(0xFF262E3F))
-                        val lines = remember(record.output) { record.output.take(4000).split('\n') }
+                        val running = record.status == ToolStatus.RUNNING
+                        // Uzun çıktılarda sonu önemlidir (derleme hatası, test özeti): ilk satır + son kısım.
+                        val lines = remember(record.output) {
+                            val o = record.output
+                            val text = if (o.length <= 4000) o else o.substringBefore('\n') + "\n…\n" + o.takeLast(3800).substringAfter('\n')
+                            text.trimEnd().split('\n')
+                        }
+                        val vScroll = rememberScrollState()
+                        LaunchedEffect(record.output, running) {
+                            if (running) vScroll.scrollTo(vScroll.maxValue)
+                        }
                         var inStderr = false
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(max = 220.dp)
-                                .verticalScroll(rememberScrollState())
+                                .verticalScroll(vScroll)
                                 .horizontalScroll(rememberScrollState()),
                         ) {
                             Column(modifier = Modifier.width(IntrinsicSize.Max)) {
