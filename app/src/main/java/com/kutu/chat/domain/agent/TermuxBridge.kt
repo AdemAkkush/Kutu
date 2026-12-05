@@ -27,6 +27,8 @@ data class TermuxHealth(
     val home: String = "",
     /** Köprü betiği sürümü; eski köprüler bu alanı göndermez (1 sayılır). */
     val version: Int = 1,
+    /** v4+: Termux paylaşılan depolamaya (/storage/emulated/0) erişebiliyor mu; eski köprülerde null. */
+    val storage: Boolean? = null,
 ) {
     val isOutdated: Boolean get() = version < TermuxBridge.BRIDGE_VERSION
 }
@@ -162,8 +164,15 @@ class TermuxBridge(
         steps += TermuxDiagnosis.Step(
             "Köprü sürümü güncel (v${health.version}/v$BRIDGE_VERSION)",
             !health.isOutdated,
-            "Yeni köprü; zaman aşımında takılan süreçleri öldürür ve ekran görüntüsü gibi büyük çıktıları taşır. Kurulum komutunu yeniden çalıştırın.",
+            "Yeni köprü sürümü var (izinsiz klasörde çökme düzeltmesi dahil). Kurulum komutunu yeniden çalıştırın.",
         )
+        if (health.storage != null) {
+            steps += TermuxDiagnosis.Step(
+                "Termux dosya erişimi (proje klasörü)",
+                health.storage,
+                "Termux'u açıp 'termux-setup-storage' yazın ve çıkan izni verin. Bu olmadan ajan, telefon depolamasındaki projelerde Termux komutu çalıştıramaz.",
+            )
+        }
         return TermuxDiagnosis(steps, health)
     }
 
@@ -241,11 +250,27 @@ class TermuxBridge(
         return try {
             block()
         } catch (e: IOException) {
+            // Köprü ayaktaysa (health yanıt veriyor) bağlantıyı isteği işlerken kapatmıştır: uyandırıp tekrar denemek
+            // aynı hatayı verir. Eski köprüler (v3 ve öncesi) erişilemeyen klasörde böyle çöker.
+            if (isDroppedResponse(e) && runCatching { healthOnce(baseUrl, token) }.isSuccess) throw explainDropped(e)
             if (!autoWake || !isConnectFailure(e) || autoStarter == null) throw e
             wakeAndWait(baseUrl, token)
-            block()
+            try {
+                block()
+            } catch (e2: IOException) {
+                throw if (isDroppedResponse(e2)) explainDropped(e2) else e2
+            }
         }
     }
+
+    private fun isDroppedResponse(e: IOException): Boolean = "unexpected end of stream" in e.message.orEmpty().lowercase()
+
+    private fun explainDropped(e: IOException) = IOException(
+        "Termux köprüsü çalışıyor ama bu komutu işlerken bağlantıyı yanıtsız kapattı. En sık neden: Termux'un proje klasörüne " +
+            "erişim izni yok. Termux'ta 'termux-setup-storage' çalıştırıp izni verin ve Ayarlar → Termux'taki 1. kurulum komutuyla " +
+            "köprüyü güncelleyin (yeni köprü gerçek hatayı gösterir). (${e.message})",
+        e,
+    )
 
     private inline fun <reified T> postJson(baseUrl: String, token: String, path: String, payload: String): T {
         val url = baseUrl.trim().trimEnd('/') + path
@@ -357,7 +382,7 @@ class TermuxBridge(
     companion object {
         const val DEFAULT_URL = "http://127.0.0.1:8765"
         /** Uygulamanın beklediği köprü betiği sürümü (bridgeSetupCommand içindeki BRIDGE_VERSION ile aynı olmalı). */
-        const val BRIDGE_VERSION = 3
+        const val BRIDGE_VERSION = 4
         const val DEFAULT_MAX_STDOUT = 16_000
         /** Ekran görüntüsü gibi base64 çıktılar için üst sınır (~8 MB). */
         const val MAX_STDOUT_LIMIT = 8_000_000
@@ -455,6 +480,25 @@ def build_env():
     env["DEBIAN_FRONTEND"] = "noninteractive"
     return env
 
+SHARED = "/storage/emulated/0"
+STORAGE_HINT = ("Termux bu klasore erisemiyor (depolama izni yok). Termux'ta 'termux-setup-storage' calistirip "
+                "dosya erisim iznini verin, sonra komutu tekrar deneyin.")
+
+def storage_ok():
+    return os.path.isdir(SHARED) and os.access(SHARED, os.R_OK | os.X_OK)
+
+def check_cwd(cwd):
+    # (klasor, hata). Istenen klasore erisilemiyorsa komut BASKA bir yerde calistirilmaz (rm vb. yanlis yerde calismasin).
+    home = os.path.expanduser("~")
+    if not cwd: return home, None
+    if not os.path.isdir(cwd):
+        if cwd.startswith("/storage/") or cwd.startswith("/sdcard"):
+            return None, "Calisma klasoru bulunamadi ya da erisilemiyor: " + cwd + ". " + STORAGE_HINT
+        return home, None
+    if not os.access(cwd, os.R_OK | os.X_OK):
+        return None, "Calisma klasorune erisim reddedildi: " + cwd + ". " + STORAGE_HINT
+    return cwd, None
+
 def detect_tools():
     env_path = build_env().get("PATH", "")
     found = {}
@@ -509,7 +553,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._auth(): return
         if self.path == "/health":
-            self._json(200, {"ok": True, "tools": detect_tools(), "home": os.path.expanduser("~"), "version": VERSION})
+            self._json(200, {"ok": True, "tools": detect_tools(), "home": os.path.expanduser("~"), "version": VERSION, "storage": storage_ok()})
         elif self.path == "/bg/list":
             items = [bg_info(k, 20) for k in list(BG_PROCS.keys())]
             self._json(200, {"processes": [x for x in items if x]})
@@ -518,11 +562,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._auth(): return
+        try:
+            self._post()
+        except Exception as e:
+            # Yanit yazmadan baglanti kapanirsa uygulama yalnizca "unexpected end of stream" gorur; gercek hatayi dondur.
+            try: self._json(200, {"exitCode": -1, "stdout": "", "stderr": "Kopru hatasi: " + type(e).__name__ + ": " + str(e), "error": str(e)})
+            except Exception: pass
+
+    def _post(self):
         req = self._body()
         if self.path == "/exec":
             cmd = req.get("command", "")
-            cwd = req.get("cwd", "") or os.path.expanduser("~")
-            if not os.path.isdir(cwd): cwd = os.path.expanduser("~")
+            cwd, cwd_err = check_cwd(req.get("cwd", ""))
+            if cwd_err:
+                self._json(200, {"exitCode": -1, "stdout": "", "stderr": cwd_err, "timedOut": False, "durationMs": 0})
+                return
             timeout = min(max(int(req.get("timeoutSec", 180)), 5), 600)
             max_out = min(max(int(req.get("maxStdout", 16000)), 1000), 8000000)
             t0 = time.time()
@@ -553,8 +607,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/bg/start":
             bid = str(req.get("id") or f"srv_{int(time.time())}")
             cmd = req.get("command", "")
-            cwd = req.get("cwd", "") or os.path.expanduser("~")
-            if not os.path.isdir(cwd): cwd = os.path.expanduser("~")
+            cwd, cwd_err = check_cwd(req.get("cwd", ""))
+            if cwd_err:
+                self._json(400, {"error": cwd_err})
+                return
             if bid in BG_PROCS and BG_PROCS[bid]["proc"].poll() is None:
                 try: os.killpg(os.getpgid(BG_PROCS[bid]["proc"].pid), signal.SIGTERM)
                 except Exception: pass

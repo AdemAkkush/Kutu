@@ -148,6 +148,36 @@ class ReliabilityFixesTest {
         assertTrue(script.contains("env[\"PATH\"] = \":\".join([prefix_bin] + parts + tail)"))
     }
 
+    @Test fun bridgeRefusesInaccessibleCwdInsteadOfDroppingConnection() {
+        val script = TermuxBridge.bridgeSetupCommand("tok")
+        assertTrue(script.contains("def check_cwd(cwd):"))
+        assertTrue(script.contains("termux-setup-storage"))
+        assertTrue(script.contains("\"storage\": storage_ok()"))
+        assertTrue(script.contains("VERSION = 4"))
+    }
+
+    @Test fun droppedExecResponseExplainsStoragePermission() = kotlinx.coroutines.runBlocking {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        var starts = 0
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse =
+                if (request.path == "/health") {
+                    okhttp3.mockwebserver.MockResponse().setBody("""{"ok":true,"version":3}""")
+                } else {
+                    okhttp3.mockwebserver.MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
+                }
+        }
+        server.start()
+        try {
+            val bridge = TermuxBridge(autoStarter = { starts++; true }, wakePollDelayMs = 1)
+            val e = runCatching { bridge.exec(server.url("/").toString(), "tok", "pwd", cwd = "/storage/emulated/0/İbni sina") }.exceptionOrNull()
+            assertTrue(e?.message.orEmpty(), e?.message.orEmpty().contains("termux-setup-storage"))
+            assertEquals("köprü ayaktayken gereksiz uyandırma yapılmamalı", 0, starts)
+        } finally {
+            server.shutdown()
+        }
+    }
+
     @Test fun adbCommandsAlwaysPreferTermuxBinary() = kotlinx.coroutines.runBlocking {
         val server = okhttp3.mockwebserver.MockWebServer()
         val bodies = java.util.Collections.synchronizedList(ArrayList<String>())
