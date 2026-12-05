@@ -34,6 +34,16 @@ Ayarlar → **API Sağlayıcıları → Qwen4 (ev bilgisayarı)**: bilgisayarda 
 - **Bağlantıyı sına** sorunu adım adım gösterir: adres → bilgisayara ulaşma (Tailscale/uyku) → anahtar → model → sohbet uç noktası.
 - Bilgisayar tarafı: `~/.local/share/qwen4-ag/proxy.py` (anahtarlı aracı, `/kontrol/*` uç noktaları), `qwen4-ag.service` (açıkken uyku engellenir).
 
+### Termux ve sade sohbet ekranı (1.6)
+
+- **Tek dokunuşla kurulum/güncelleme:** Ayarlar → Termux'taki tanılamada kırmızı her adımın yanında düzeltme düğmesi var (köprüyü kur/güncelle, depolama izni).
+- **Proje Termux klasöründe çalışır:** Komutlar `~/kutu-projects/<proje>` aynasında çalışır; değişen dosyalar önce gönderilir, komutun değiştirdikleri projeye geri yazılır. `./gradlew` izin hatası ve depolama izni sorunu ortadan kalkar; `build/` gibi çıktılar aynada kalır.
+- **Canlı komut çıktısı (köprü v6):** Termux komutunun çıktısı araç kartında satır satır akar; **Durdur** ile yalnızca komut durdurulur, ajan devam eder.
+- **Uygulama içi terminal:** Proje kontrolleri → Terminal. Komut çalıştırma, hazır ortamlar (Android: JDK 17 + Gradle + SDK 35, Node.js, Python, temel araçlar) ve arka plan süreçleri tek ekranda.
+- **Sade sohbet ekranı:** Tek satırlık proje şeridi, katlanır ajan adımları (`6 adım · 1 hata · +24 −1 · 43K token`), ince düşünce satırı, giriş alanında Ajan/Plan seçici.
+
+Güncellemeden sonra Ayarlar → Termux → "Köprüyü güncelle"ye bir kez dokunun (v6).
+
 ### Token tasarrufu 2 (1.5)
 
 - **Önbellek dostu bağlam:** bütçe dolana kadar konuşmaya hiç dokunulmaz (yalnızca eklenir), dolunca tek seferde bütçenin yarısına sıkıştırılır. Böylece OpenRouter/DeepSeek/OpenAI önbelleği her adımda isteğin büyük kısmını ucuza sayar. Ajan sistem mesajındaki dakikalı saat kaldırıldı (önbelleği her turda bozuyordu).

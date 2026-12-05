@@ -111,10 +111,10 @@ class AppFlowTest {
     }
 
     @Test fun inputBarOffersAttachVoiceAndTemplateActions() {
-        compose.onNodeWithContentDescription("Ek ekle").performClick()
+        compose.onNodeWithContentDescription("Ek ve şablonlar").performClick()
         compose.onNodeWithText("Galeriden resim").assertIsDisplayed()
         compose.onNodeWithText("Fotoğraf çek").assertIsDisplayed()
-        compose.onNodeWithText("Belge (PDF, Excel, Word, metin…)").assertIsDisplayed()
+        compose.onNodeWithText("Belge (PDF, Excel, Word…)").assertIsDisplayed()
         compose.onNodeWithContentDescription("Sesle yaz").assertIsDisplayed()
     }
 
