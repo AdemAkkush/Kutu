@@ -10,6 +10,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -826,6 +830,23 @@ private fun TermuxSubPage(settings: AppSettings, vm: SettingsViewModel) {
                             if (!step.ok && step.hint.isNotBlank()) {
                                 Text(step.hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            val fix = step.fix
+                            if (!step.ok && fix != null && runCmdGranted) {
+                                FilledTonalButton(
+                                    onClick = { vm.applyTermuxFix(fix, termuxUrlInput.trim(), settings.termuxToken) },
+                                    enabled = vm.termuxFixing == null,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                    modifier = Modifier.padding(top = 4.dp).height(32.dp),
+                                ) {
+                                    if (vm.termuxFixing == fix) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.size(6.dp))
+                                        Text("Bekleniyor…", style = MaterialTheme.typography.labelMedium)
+                                    } else {
+                                        Text(fix.label, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -838,6 +859,15 @@ private fun TermuxSubPage(settings: AppSettings, vm: SettingsViewModel) {
                 color = if (st.startsWith("Hata") || st.contains("güncellenmeli")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
         }
+        ToggleRow("Projeyi Termux klasöründe çalıştır (önerilir)", settings.termuxMirror) { v ->
+            vm.update { it.copy(termuxMirror = v) }
+        }
+        Text(
+            "Proje ~/kutu-projects altına eşitlenir; komutlar orada çalışır, değişen dosyalar projeye geri yazılır. " +
+                "./gradlew gibi komutlar telefon depolamasında çalışmaz; ayrıca Termux'a depolama izni gerekmez.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         TextButton(onClick = { showAdvanced = !showAdvanced }) {
             Text(if (showAdvanced) "Adres ve token ayarlarını gizle" else "Adres ve token ayarları")
         }
@@ -874,10 +904,18 @@ private fun TermuxSubPage(settings: AppSettings, vm: SettingsViewModel) {
 
     SettingsCard("Tek Dokunuşla Kurulum Komutları", Icons.Default.ContentCopy) {
         Text(
-            "Aşağıdaki komutu kopyalayıp Termux'a yapıştırın; 1. adım köprüyü kurmak için yeterlidir.",
+            if (runCmdGranted) "İlk kurulumda komutu kopyalayıp Termux'a yapıştırın. Sonraki güncellemeler 'Bağlantıyı sına' altındaki düğmelerle tek dokunuşla yapılır."
+            else "Aşağıdaki komutu kopyalayıp Termux'a yapıştırın; 1. adım köprüyü kurmak için yeterlidir.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (runCmdGranted) {
+            Button(
+                onClick = { vm.applyTermuxFix(com.kutu.chat.domain.agent.TermuxFix.INSTALL_BRIDGE, termuxUrlInput.trim(), settings.termuxToken) },
+                enabled = vm.termuxFixing == null,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (vm.termuxFixing != null) "Termux'ta çalışıyor…" else "Köprüyü Termux'ta kur / güncelle") }
+        }
         OutlinedButton(
             onClick = {
                 clipboard.setText(AnnotatedString(TermuxBridge.bridgeSetupCommand(settings.termuxToken)))

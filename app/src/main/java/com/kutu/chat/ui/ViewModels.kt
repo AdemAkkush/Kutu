@@ -1003,7 +1003,7 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         termuxStatus = null
         termuxDiagnosis = null
         viewModelScope.launch {
-            val diag = runCatching { c.termux.diagnose(url, token, termuxInstalled, runCommandGranted) }.getOrNull()
+            val diag = runCatching { c.termux.diagnose(url, token, termuxInstalled, runCommandGranted, storageRequired = !c.settings.settings.value.termuxMirror) }.getOrNull()
             termuxDiagnosis = diag
             val info = diag?.health
             termuxStatus = when {
@@ -1017,6 +1017,61 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
                 else -> "Hata: ${diag.firstProblem?.label.orEmpty()} — ${diag.firstProblem?.hint.orEmpty()}"
             }
             termuxTesting = false
+        }
+    }
+
+    var termuxFixing by mutableStateOf<com.kutu.chat.domain.agent.TermuxFix?>(null)
+
+    /**
+     * Bağlantı sınamasındaki kırmızı adımı tek dokunuşla düzeltir: betiği Termux'ta çalıştırır (RUN_COMMAND), ardından
+     * adım düzelene kadar sınamayı tekrarlar. İlk kurulumda Termux harici komutlara henüz izin vermiyor olabilir; bu yüzden
+     * kurulum komutu ayrıca panoya kopyalanır.
+     */
+    fun applyTermuxFix(fix: com.kutu.chat.domain.agent.TermuxFix, url: String, token: String) {
+        if (termuxFixing != null) return
+        val app = c.app
+        val script = when (fix) {
+            com.kutu.chat.domain.agent.TermuxFix.GRANT_STORAGE -> com.kutu.chat.domain.agent.TermuxBridge.STORAGE_SETUP_SCRIPT
+            else -> com.kutu.chat.domain.agent.TermuxBridge.bridgeSetupCommand(token)
+        }
+        val started = com.kutu.chat.domain.agent.TermuxBridge.runInTermux(app, script, background = false)
+        if (fix != com.kutu.chat.domain.agent.TermuxFix.GRANT_STORAGE) {
+            val cm = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Kutu Termux", script))
+        }
+        if (!started) {
+            app.packageManager.getLaunchIntentForPackage(com.kutu.chat.domain.agent.TermuxBridge.TERMUX_PACKAGE)
+                ?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)?.let { runCatching { app.startActivity(it) } }
+            termuxStatus = if (fix == com.kutu.chat.domain.agent.TermuxFix.GRANT_STORAGE) {
+                "Termux'ta 'termux-setup-storage' yazıp çıkan izni verin."
+            } else "Komut panoya kopyalandı: Termux'a yapıştırıp Enter'a basın."
+        } else {
+            termuxStatus = when (fix) {
+                com.kutu.chat.domain.agent.TermuxFix.GRANT_STORAGE -> "Termux'ta açılan pencerede dosya erişimine izin verin…"
+                com.kutu.chat.domain.agent.TermuxFix.INSTALL_BRIDGE ->
+                    "Kurulum Termux'ta başlatıldı. Termux açılmadıysa komut panoda: Termux'a yapıştırıp Enter'a basın."
+                else -> "Köprü Termux'ta güncelleniyor…"
+            }
+        }
+        termuxFixing = fix
+        viewModelScope.launch {
+            val installed = com.kutu.chat.domain.agent.TermuxBridge.isTermuxInstalled(app)
+            val granted = com.kutu.chat.domain.agent.TermuxBridge.hasRunCommandPermission(app)
+            var last: com.kutu.chat.domain.agent.TermuxDiagnosis? = null
+            // Kurulum (pkg indirme) birkaç dakika sürebilir; adım düzelene kadar 3 dakika boyunca yokla.
+            repeat(72) {
+                kotlinx.coroutines.delay(2_500)
+                val d = runCatching { c.termux.diagnose(url, token, installed, granted, storageRequired = !c.settings.settings.value.termuxMirror) }.getOrNull() ?: return@repeat
+                last = d
+                termuxDiagnosis = d
+                if (d.steps.none { st -> !st.ok && st.fix == fix } && d.health != null) {
+                    termuxStatus = if (d.allOk) "Tamam: Termux hazır." else "Bu adım düzeldi. Kalan: ${d.firstProblem?.label.orEmpty()}"
+                    termuxFixing = null
+                    return@launch
+                }
+            }
+            termuxStatus = "Hata: ${last?.firstProblem?.label ?: "Termux"} hâlâ düzelmedi. Termux'taki çıktıya bakın; komut panoda."
+            termuxFixing = null
         }
     }
 

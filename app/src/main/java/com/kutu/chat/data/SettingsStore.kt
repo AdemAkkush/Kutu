@@ -80,6 +80,8 @@ data class AppSettings(
     val agentContextTokens: Int = 32_000,
     /** GitHub/ADB/web/MCP gibi araç gruplarını yalnızca model istediğinde gönder (her istekte ~5K token tasarruf). */
     val agentLazyTools: Boolean = true,
+    /** Termux komutlarını projenin Termux içindeki aynasında (~/kutu-projects) çalıştır; değişiklikler geri yazılır. */
+    val termuxMirror: Boolean = true,
     /** Alt ajanlar (araştırma/inceleme) ayarlanmışsa arka plan modeliyle çalışsın. */
     val subagentUseBackgroundModel: Boolean = true,
     /** Modelden yanıt/akış bekleme zaman aşımı saniyesi (varsayılan 600 sn = 10 dk; 0 = sınırsız). */
@@ -228,6 +230,7 @@ class SettingsStore(private val context: Context) {
             agentAutoApproveDefault = prefs.getBoolean("agentAutoApproveDefault", d.agentAutoApproveDefault),
             agentMaxSteps = prefs.getInt("agentMaxSteps", d.agentMaxSteps).let { if (it <= 0) 0 else it.coerceIn(5, 300) },
             agentLazyTools = prefs.getBoolean("agentLazyTools", d.agentLazyTools),
+            termuxMirror = prefs.getBoolean("termuxMirror", d.termuxMirror),
             subagentUseBackgroundModel = prefs.getBoolean("subagentUseBackgroundModel", d.subagentUseBackgroundModel),
             agentContextTokens = prefs.getInt("agentContextTokens", d.agentContextTokens).let { if (it <= 0) 0 else it.coerceIn(8_000, 400_000) },
             responseTimeoutSec = prefs.getInt("responseTimeoutSec", d.responseTimeoutSec).let { if (it <= 0) 0 else it.coerceIn(60, 3600) },
@@ -262,6 +265,7 @@ class SettingsStore(private val context: Context) {
             .putInt("agentMaxSteps", s.agentMaxSteps)
             .putInt("agentContextTokens", s.agentContextTokens)
             .putBoolean("agentLazyTools", s.agentLazyTools)
+            .putBoolean("termuxMirror", s.termuxMirror)
             .putBoolean("subagentUseBackgroundModel", s.subagentUseBackgroundModel)
             .putInt("responseTimeoutSec", s.responseTimeoutSec)
             .putString("githubUser", s.githubUser)

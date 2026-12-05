@@ -832,7 +832,46 @@ class AgentToolExecutor(
     private val memoryMeta: com.kutu.chat.data.MemoryMetaStore? = null,
     private val workspaceName: String = "",
     private val subagentRunner: (suspend (role: String, task: String, useBgModel: Boolean) -> String)? = null,
+    /** Termux komutlarını projenin Termux içindeki aynasında çalıştırır (null = doğrudan proje klasöründe). */
+    private val termuxMirror: TermuxMirror? = null,
 ) {
+    /** Ajan sistem mesajında gösterilecek ayna klasörü (boş = ayna kapalı). */
+    val termuxMirrorRoot: String
+        get() = if (termuxMirror != null && termuxBridge != null) termuxMirror.rootFor(workspaceUri, workspaceName) else ""
+
+    /**
+     * Termux komutunu proje bağlamında çalıştırır. Ayna açıksa: proje → ayna eşitlenir, komut aynada çalışır,
+     * değişen kaynaklar projeye geri yazılır. [cwdArg] boş/göreli ise proje köküne göre, proje yolundaysa aynaya çevrilir,
+     * başka bir mutlak yolsa komut doğrudan orada çalışır. İkinci değer kullanıcıya/modele gösterilecek eşitleme notudur.
+     */
+    suspend fun runTermuxInProject(command: String, cwdArg: String, timeoutSec: Int): Pair<TermuxExecResponse, String> {
+        val bridge = termuxBridge ?: throw java.io.IOException("Termux köprüsü etkin değil.")
+        val nativePath = backend.nativeDir?.absolutePath.orEmpty()
+        val cwd = cwdArg.trim()
+        val relative: String? = when {
+            cwd.isBlank() || cwd == "." -> ""
+            !cwd.startsWith("/") && !cwd.startsWith("~") -> cwd.removePrefix("./").trimEnd('/')
+            nativePath.isNotBlank() && (cwd == nativePath || cwd.startsWith("$nativePath/")) -> cwd.removePrefix(nativePath).trim('/')
+            else -> null
+        }
+        val mirror = termuxMirror
+        if (mirror != null && relative != null) {
+            try {
+                val (res, report) = mirror.runSynced(backend, workspaceUri, workspaceName, termuxUrl, termuxToken) { root ->
+                    bridge.exec(termuxUrl, termuxToken, command, if (relative.isEmpty()) root else "$root/$relative", timeoutSec)
+                }
+                return res to report.summary()
+            } catch (e: java.io.IOException) {
+                if ("eski sürüm" !in e.message.orEmpty()) throw e
+                val defaultCwd = nativePath.takeIf { it.startsWith("/storage/") || it.startsWith("/sdcard/") }.orEmpty()
+                val res = bridge.exec(termuxUrl, termuxToken, command, if (relative.isEmpty()) defaultCwd else cwd, timeoutSec)
+                return res to "[Not] Termux köprüsü eski: proje aynası için Ayarlar → Termux → 'Köprüyü güncelle'. Komut doğrudan proje klasöründe çalıştı."
+            }
+        }
+        val defaultCwd = nativePath.takeIf { it.startsWith("/storage/") || it.startsWith("/sdcard/") }.orEmpty()
+        return bridge.exec(termuxUrl, termuxToken, command, if (cwd.isBlank()) defaultCwd else cwd, timeoutSec) to ""
+    }
+
     private fun JsonObject.str(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
     private fun JsonObject.int(key: String, default: Int): Int = (this[key] as? JsonPrimitive)?.intOrNull ?: default
     private fun JsonObject.strList(key: String): List<String> = when (val v = this[key]) {
@@ -2054,12 +2093,11 @@ class AgentToolExecutor(
         val bridge = termuxBridge ?: return ToolExecutionResult(false, "Termux köprüsü etkin değil.", "Termux etkin değil.")
         val cmd = args.str("command").trim()
         val timeout = args.int("timeout_sec", 180)
-        val defaultCwd = backend.nativeDir?.absolutePath?.takeIf { it.startsWith("/storage/") || it.startsWith("/sdcard/") }.orEmpty()
-        val cwd = args.str("cwd").trim().ifBlank { defaultCwd }
-        val res = bridge.exec(termuxUrl, termuxToken, cmd, cwd, timeout)
+        val (res, syncNote) = runTermuxInProject(cmd, args.str("cwd"), timeout)
         val header = "Termux çıkış kodu: ${res.exitCode} (${res.durationMs} ms)" + if (res.timedOut) " [zaman aşımı]" else ""
         val combined = buildString {
             append(header)
+            if (syncNote.isNotBlank()) append("\n").append(syncNote)
             if (res.stdout.isNotBlank()) append("\n").append(res.stdout.trimEnd())
             if (res.stderr.isNotBlank()) append("\n[stderr]\n").append(res.stderr.trimEnd())
         }
@@ -2396,8 +2434,15 @@ class AgentToolExecutor(
         val name = args.str("name").trim().ifBlank { "dev" }
         val cmd = args.str("command").trim()
         val defaultCwd = backend.nativeDir?.absolutePath?.takeIf { it.startsWith("/storage/") || it.startsWith("/sdcard/") }.orEmpty()
-        val cwd = args.str("cwd").trim().ifBlank { defaultCwd }
-        val info = bridge.bgStart(termuxUrl, termuxToken, name, cmd, cwd)
+        val cwdArg = args.str("cwd").trim()
+        val mirror = termuxMirror
+        val info = if (mirror != null && (cwdArg.isBlank() || !cwdArg.startsWith("/"))) {
+            mirror.runSynced(backend, workspaceUri, workspaceName, termuxUrl, termuxToken) { root ->
+                bridge.bgStart(termuxUrl, termuxToken, name, cmd, if (cwdArg.isBlank()) root else "$root/${cwdArg.removePrefix("./")}")
+            }.first
+        } else {
+            bridge.bgStart(termuxUrl, termuxToken, name, cmd, cwdArg.ifBlank { defaultCwd })
+        }
         val state = if (info.running) "ÇALIŞIYOR (pid=${info.pid})" else "DURDU (exit=${info.exitCode})"
         val out = buildString {
             append("Arka plan sunucu '${info.id}': $state\nKomut: ${info.command}")
@@ -2604,6 +2649,7 @@ class AgentToolExecutor(
             termuxEnabled = termuxEnabled,
             termuxUrl = termuxUrl,
             termuxToken = termuxToken,
+            termuxRunner = { c, t -> runTermuxInProject(c, "", t) },
         )
         if (res.skippedReason.isNotBlank()) {
             return ToolExecutionResult(false, "Doğrulama atlandı: ${res.skippedReason}", res.skippedReason)
@@ -2661,9 +2707,15 @@ class AgentToolExecutor(
     private suspend fun execAdbInstall(args: JsonObject): ToolExecutionResult {
         val bridge = adbBridge ?: return ToolExecutionResult(false, "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli).", "ADB etkin değil.")
         val rawPath = args.str("apk_path").trim()
+        val mirrorRoot = termuxMirrorRoot
         val resolvedPath = if (!rawPath.startsWith("/") && !rawPath.startsWith("~/") && !rawPath.startsWith("\$")) {
             val base = backend.nativeDir
-            if (base != null) java.io.File(base, rawPath).absolutePath else rawPath
+            when {
+                // Derleme çıktıları (build/…) yalnızca Termux aynasında bulunur.
+                mirrorRoot.isNotBlank() && !com.kutu.chat.domain.agent.usb.UsbAdbManager.isUsbTarget(adbTarget) -> "$mirrorRoot/${rawPath.removePrefix("./")}"
+                base != null -> java.io.File(base, rawPath).absolutePath
+                else -> rawPath
+            }
         } else rawPath
         return bridge.installApk(
             termuxUrl = termuxUrl,
@@ -2782,6 +2834,8 @@ object AgentSystemPrompt {
         mcpServerNames: List<String> = emptyList(),
         /** `load_tools` ile sonradan yüklenecek gruplar; boşsa tüm araçlar baştan gönderilir. */
         deferredGroups: Collection<String> = emptyList(),
+        /** Termux komutlarının çalıştığı proje aynası (boş = ayna kapalı). */
+        termuxMirrorRoot: String = "",
     ): String = buildString {
         fun loadHint(group: String) = if (group in deferredGroups) " — first call `load_tools([\"$group\"])`" else ""
         append("\n\n## Coding Agent Environment (Android)\n")
@@ -2791,6 +2845,9 @@ object AgentSystemPrompt {
         append("- Shell (`run_shell`): ").append(if (hasShell) "Enabled (/system/bin/sh in project root)" else "Disabled (SAF folder — file tools only)").append('\n')
         if (hasTermux) {
             append("- Local Termux Linux (`termux_run`, `verify_project`): Enabled (auto-wakes). Compile/test (`gradle`, `java`, `python`, `node`, `npm`), install packages (`pkg install -y`, `pip`, `npm`). Long-running servers: `termux_bg_*`${loadHint("background")}.\n")
+            if (termuxMirrorRoot.isNotBlank()) {
+                append("  - Termux commands run in a synced copy of the project at `$termuxMirrorRoot` (default cwd). Project files are synced in before each command and changed sources are synced back after, automatically. Build outputs (`build/`, `node_modules/`…) stay only in that copy, e.g. `$termuxMirrorRoot/app/build/outputs/apk/debug/app-debug.apk`; `adb_install` resolves relative APK paths there.\n")
+            }
         }
         if (hasAdb) {
             append("- ADB to an Android device (`adb_status`, `adb_install`, `adb_logcat`, `adb_screenshot`, `adb_ui_tree`, `adb_shell`)${loadHint("adb")}: install APKs, read crash logs, screenshots, UI coordinates, taps/inputs.\n")

@@ -84,19 +84,24 @@ object ProjectVerifier {
         termuxEnabled: Boolean,
         termuxUrl: String,
         termuxToken: String,
+        /** Verilirse komut proje aynasında çalıştırılır (bkz. [TermuxMirror]); ikinci değer eşitleme özetidir. */
+        termuxRunner: (suspend (command: String, timeoutSec: Int) -> Pair<TermuxExecResponse, String>)? = null,
     ): VerifyResult = withContext(Dispatchers.IO) {
         val cwd = backend.nativeDir?.absolutePath.orEmpty()
         if (termuxEnabled && termux != null) {
             return@withContext runCatching {
-                val res = termux.exec(
-                    baseUrl = termuxUrl,
-                    token = termuxToken,
-                    command = spec.command,
-                    cwd = cwd,
-                    timeoutSec = 240,
-                    autoWake = true,
+                val (res, note) = termuxRunner?.invoke(spec.command, 240) ?: (
+                    termux.exec(
+                        baseUrl = termuxUrl,
+                        token = termuxToken,
+                        command = spec.command,
+                        cwd = cwd,
+                        timeoutSec = 240,
+                        autoWake = true,
+                    ) to ""
                 )
                 val combined = buildString {
+                    if (note.isNotBlank()) appendLine(note)
                     if (res.stdout.isNotBlank()) appendLine(res.stdout.trimEnd())
                     if (res.stderr.isNotBlank()) appendLine(res.stderr.trimEnd())
                     if (res.timedOut) appendLine("[Zaman aşımı]")

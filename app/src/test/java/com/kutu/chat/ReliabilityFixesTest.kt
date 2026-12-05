@@ -153,7 +153,7 @@ class ReliabilityFixesTest {
         assertTrue(script.contains("def check_cwd(cwd):"))
         assertTrue(script.contains("termux-setup-storage"))
         assertTrue(script.contains("\"storage\": storage_ok()"))
-        assertTrue(script.contains("VERSION = 4"))
+        assertTrue(script.contains("VERSION = ${TermuxBridge.BRIDGE_VERSION}"))
     }
 
     @Test fun droppedExecResponseExplainsStoragePermission() = kotlinx.coroutines.runBlocking {

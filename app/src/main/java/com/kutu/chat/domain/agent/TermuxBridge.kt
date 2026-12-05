@@ -33,12 +33,20 @@ data class TermuxHealth(
     val isOutdated: Boolean get() = version < TermuxBridge.BRIDGE_VERSION
 }
 
+/** Bağlantı sınamasında kırmızı adımın yanında gösterilen tek dokunuşla düzeltmeler. */
+enum class TermuxFix(val label: String) {
+    INSTALL_BRIDGE("Köprüyü kur"),
+    UPDATE_BRIDGE("Köprüyü güncelle"),
+    GRANT_STORAGE("Depolama izni ver"),
+}
+
 /** Ayarlar ekranındaki adım adım Termux tanılama sonucu. */
 data class TermuxDiagnosis(
     val steps: List<Step>,
     val health: TermuxHealth? = null,
 ) {
-    data class Step(val label: String, val ok: Boolean, val hint: String = "")
+    /** [fix]: uygulamanın tek dokunuşla deneyebileceği düzeltme (null = yalnızca açıklama). */
+    data class Step(val label: String, val ok: Boolean, val hint: String = "", val fix: TermuxFix? = null)
 
     val allOk: Boolean get() = steps.all { it.ok }
     val firstProblem: Step? get() = steps.firstOrNull { !it.ok }
@@ -63,6 +71,23 @@ data class TermuxBgProcess(
     val running: Boolean = false,
     val exitCode: Int? = null,
     val logs: String = "",
+)
+
+@Serializable
+data class MirrorFile(val p: String, val b64: String = "", val m: Long? = null)
+
+@Serializable
+data class MirrorPushRequest(val root: String, val files: List<MirrorFile> = emptyList(), val delete: List<String> = emptyList())
+
+@Serializable
+data class MirrorPushResponse(val ok: Boolean = false, val written: Int = 0, val root: String = "")
+
+@Serializable
+data class MirrorScanResponse(
+    val all: List<String> = emptyList(),
+    val changed: List<MirrorFile> = emptyList(),
+    val skipped: List<String> = emptyList(),
+    val exists: Boolean = false,
 )
 
 @Serializable
@@ -121,6 +146,8 @@ class TermuxBridge(
         token: String,
         termuxInstalled: Boolean,
         runCommandGranted: Boolean,
+        /** Proje aynası kapalıysa Termux'un telefon depolamasına erişmesi zorunludur. */
+        storageRequired: Boolean = true,
     ): TermuxDiagnosis {
         val steps = ArrayList<TermuxDiagnosis.Step>()
         steps += TermuxDiagnosis.Step(
@@ -134,7 +161,7 @@ class TermuxBridge(
             "'Otomatik başlatma izni ver' düğmesine dokunun. Düğme işe yaramazsa: Ayarlar → Uygulamalar → Kutu → İzinler → Ek izinler → Termux komutu çalıştır.",
         )
         if (token.isBlank()) {
-            steps += TermuxDiagnosis.Step("Güvenlik anahtarı", false, "Anahtar oluşturun ve kurulum komutunu yeniden çalıştırın.")
+            steps += TermuxDiagnosis.Step("Güvenlik anahtarı", false, "Anahtar oluşturun ve kurulum komutunu yeniden çalıştırın.", TermuxFix.INSTALL_BRIDGE)
             return TermuxDiagnosis(steps)
         }
         val health = try {
@@ -147,7 +174,8 @@ class TermuxBridge(
                 steps += TermuxDiagnosis.Step(
                     "Güvenlik anahtarı eşleşiyor",
                     false,
-                    "Köprü farklı bir anahtarla kurulmuş. Kurulum komutunu buradan yeniden kopyalayıp Termux'ta çalıştırın.",
+                    "Köprü farklı bir anahtarla kurulmuş. Köprüyü bu anahtarla yeniden kurun.",
+                    TermuxFix.UPDATE_BRIDGE,
                 )
             } else {
                 steps += TermuxDiagnosis.Step(
@@ -155,6 +183,7 @@ class TermuxBridge(
                     false,
                     "Köprüye ulaşılamadı. Termux'u açıp 1. kurulum komutunu yapıştırın; zaten kurduysanız " +
                         "'sh ~/start-kutu-bridge.sh' çalıştırın. Pil tasarrufu Termux'u kapatıyorsa Termux için pil kısıtlamasını kaldırın. ($msg)",
+                    TermuxFix.INSTALL_BRIDGE,
                 )
             }
             return TermuxDiagnosis(steps)
@@ -164,17 +193,37 @@ class TermuxBridge(
         steps += TermuxDiagnosis.Step(
             "Köprü sürümü güncel (v${health.version}/v$BRIDGE_VERSION)",
             !health.isOutdated,
-            "Yeni köprü sürümü var (izinsiz klasörde çökme düzeltmesi dahil). Kurulum komutunu yeniden çalıştırın.",
+            "Yeni köprü sürümü var (izinsiz klasörde çökme düzeltmesi dahil).",
+            TermuxFix.UPDATE_BRIDGE,
         )
-        if (health.storage != null) {
+        if (health.storage != null && (storageRequired || !health.storage)) {
             steps += TermuxDiagnosis.Step(
                 "Termux dosya erişimi (proje klasörü)",
                 health.storage,
-                "Termux'u açıp 'termux-setup-storage' yazın ve çıkan izni verin. Bu olmadan ajan, telefon depolamasındaki projelerde Termux komutu çalıştıramaz.",
-            )
+                "Termux açılınca çıkan dosya erişimi iznini verin. Bu olmadan ajan, telefon depolamasındaki projelerde Termux komutu çalıştıramaz.",
+                TermuxFix.GRANT_STORAGE,
+            ).let { if (storageRequired) it else it.copy(ok = true, label = "Termux dosya erişimi yok (proje aynası açık, gerekmiyor)") }
         }
         return TermuxDiagnosis(steps, health)
     }
+
+    /** Proje aynasına (~/kutu-projects/…) dosya yazar/siler (köprü v5+). */
+    suspend fun mirrorPush(baseUrl: String, token: String, request: MirrorPushRequest): MirrorPushResponse = withContext(Dispatchers.IO) {
+        withAutoWake(baseUrl, token, autoWake = true) {
+            postJson<MirrorPushResponse>(baseUrl, token, "/mirror/push", NvidiaApi.JSON.encodeToString(MirrorPushRequest.serializer(), request))
+        }
+    }
+
+    /** Aynadaki dosyaları listeler; [sinceSec] sonrası değişenlerin içeriğini de döndürür. */
+    suspend fun mirrorScan(baseUrl: String, token: String, root: String, sinceSec: Double, maxBytes: Int = 6_000_000): MirrorScanResponse =
+        withContext(Dispatchers.IO) {
+            val payload = buildJsonObject {
+                put("root", root)
+                put("since", sinceSec)
+                put("maxBytes", maxBytes)
+            }.toString()
+            withAutoWake(baseUrl, token, autoWake = true) { postJson<MirrorScanResponse>(baseUrl, token, "/mirror/scan", payload) }
+        }
 
     /** Dev sunucusu (`npm run dev`, `python -m http.server` vb.) gibi uzun süreli işi arka planda başlatır. */
     suspend fun bgStart(
@@ -382,7 +431,7 @@ class TermuxBridge(
     companion object {
         const val DEFAULT_URL = "http://127.0.0.1:8765"
         /** Uygulamanın beklediği köprü betiği sürümü (bridgeSetupCommand içindeki BRIDGE_VERSION ile aynı olmalı). */
-        const val BRIDGE_VERSION = 4
+        const val BRIDGE_VERSION = 5
         const val DEFAULT_MAX_STDOUT = 16_000
         /** Ekran görüntüsü gibi base64 çıktılar için üst sınır (~8 MB). */
         const val MAX_STDOUT_LIMIT = 8_000_000
@@ -440,6 +489,35 @@ class TermuxBridge(
             }
         }
 
+        private const val EXTRA_ARGUMENTS = "com.termux.RUN_COMMAND_ARGUMENTS"
+        private const val TERMUX_BASH = "/data/data/com.termux/files/usr/bin/bash"
+
+        /**
+         * [script]'i Termux'ta çalıştırır (RUN_COMMAND). [background] false ise Termux yeni bir oturumda açılır ve kullanıcı
+         * çıktıyı orada görür (kurulumlar, izin pencereleri için). Termux'ta `allow-external-apps = true` gerekir; ilk kurulumda
+         * henüz açık olmayabilir, bu yüzden çağıran taraf kopyala-yapıştır yedeğini de sunmalıdır.
+         */
+        fun runInTermux(context: Context, script: String, background: Boolean = false): Boolean {
+            if (!isTermuxInstalled(context) || !hasRunCommandPermission(context)) return false
+            val intent = Intent(ACTION_RUN_COMMAND).apply {
+                setClassName(TERMUX_PACKAGE, RUN_COMMAND_SERVICE)
+                putExtra(EXTRA_COMMAND_PATH, TERMUX_BASH)
+                putExtra(EXTRA_ARGUMENTS, arrayOf("-c", script))
+                putExtra(EXTRA_WORKDIR, TERMUX_HOME)
+                putExtra(EXTRA_BACKGROUND, background)
+                putExtra(EXTRA_SESSION_ACTION, "0")
+            }
+            return runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent) else context.startService(intent)
+                true
+            }.getOrElse { runCatching { context.startService(intent); true }.getOrDefault(false) }
+        }
+
+        /** Depolama iznini isteyen betik (~/storage varsa sorulan "devam?" sorusu otomatik onaylanır). */
+        const val STORAGE_SETUP_SCRIPT =
+            "echo 'Kutu: Termux dosya erisimi isteniyor. Acilan pencerede izin verin.'; yes | termux-setup-storage; sleep 3; " +
+                "if [ -r /storage/emulated/0 ]; then echo 'Tamam: erisim var. Kutu ya donebilirsiniz.'; else echo 'Izin verilmedi gibi gorunuyor.'; fi"
+
         /**
          * Termux'ta tek yapıştırmayla:
          * 1) `allow-external-apps = true` ayarını açar (Kutu'nun otomatik uyandırabilmesi için),
@@ -448,13 +526,13 @@ class TermuxBridge(
          * 4) Eski çalışan köprü varsa yeniler ve arka planda başlatır.
          */
         fun bridgeSetupCommand(token: String, port: Int = 8765): String = """
-yes | pkg update -y -o Dpkg::Options::=--force-confnew && pkg install -y python && \
+(command -v python >/dev/null 2>&1 || (yes | pkg update -y -o Dpkg::Options::=--force-confnew && pkg install -y python)) && \
 mkdir -p ~/.termux ~/.termux/boot && touch ~/.termux/termux.properties && \
 sed -i '/^[[:space:]]*#*[[:space:]]*allow-external-apps/d' ~/.termux/termux.properties && \
 echo 'allow-external-apps = true' >> ~/.termux/termux.properties && \
 (command -v termux-reload-settings >/dev/null 2>&1 && termux-reload-settings || true) && \
 cat <<'PYEOF' > ~/kutu-bridge.py
-import json, os, signal, shutil, subprocess, time
+import base64, json, os, signal, shutil, subprocess, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TOKEN = "$token"
@@ -498,6 +576,41 @@ def check_cwd(cwd):
     if not os.access(cwd, os.R_OK | os.X_OK):
         return None, "Calisma klasorune erisim reddedildi: " + cwd + ". " + STORAGE_HINT
     return cwd, None
+
+MIRROR_SKIP = {".git", ".gradle", "build", "node_modules", ".idea", "__pycache__", ".venv", "venv", "dist", "target", ".cxx", ".kotlin"}
+
+def mirror_root(root):
+    base = os.path.realpath(os.path.join(os.path.expanduser("~"), "kutu-projects"))
+    r = os.path.realpath(os.path.expanduser(root))
+    if not r.startswith(base + os.sep):
+        raise ValueError("Ayna klasoru ~/kutu-projects altinda olmali: " + root)
+    return r
+
+def safe_join(root, rel):
+    p = os.path.realpath(os.path.join(root, rel))
+    if not p.startswith(root + os.sep):
+        raise ValueError("Gecersiz yol: " + rel)
+    return p
+
+def mirror_scan(root, since, max_total, max_file):
+    all_paths, changed, skipped, total = [], [], [], 0
+    if not os.path.isdir(root):
+        return {"all": [], "changed": [], "skipped": [], "exists": False}
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [d for d in dns if d not in MIRROR_SKIP]
+        for fn in fns:
+            full = os.path.join(dp, fn)
+            rel = os.path.relpath(full, root).replace(os.sep, "/")
+            all_paths.append(rel)
+            try: st = os.stat(full)
+            except OSError: continue
+            if st.st_mtime < since: continue
+            if st.st_size > max_file or total + st.st_size > max_total:
+                skipped.append(rel); continue
+            with open(full, "rb") as fh: data = fh.read()
+            total += len(data)
+            changed.append({"p": rel, "b64": base64.b64encode(data).decode("ascii")})
+    return {"all": all_paths, "changed": changed, "skipped": skipped, "exists": True}
 
 def detect_tools():
     env_path = build_env().get("PATH", "")
@@ -604,6 +717,26 @@ class Handler(BaseHTTPRequestHandler):
                 "truncated": len(out) > max_out,
                 "durationMs": int((time.time() - t0) * 1000),
             })
+        elif self.path == "/mirror/push":
+            root = mirror_root(req.get("root", ""))
+            os.makedirs(root, exist_ok=True)
+            written = 0
+            for f in req.get("files", []):
+                p = safe_join(root, f["p"])
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                data = base64.b64decode(f.get("b64", ""))
+                with open(p, "wb") as fh: fh.write(data)
+                if data[:2] == b"#!" or os.path.basename(p) == "gradlew": os.chmod(p, 0o755)
+                m = f.get("m")
+                if m: os.utime(p, (m / 1000.0, m / 1000.0))
+                written += 1
+            for rel in req.get("delete", []):
+                try: os.remove(safe_join(root, rel))
+                except FileNotFoundError: pass
+            self._json(200, {"ok": True, "written": written, "root": root})
+        elif self.path == "/mirror/scan":
+            root = mirror_root(req.get("root", ""))
+            self._json(200, mirror_scan(root, float(req.get("since", 0)), int(req.get("maxBytes", 6000000)), int(req.get("maxFile", 2000000))))
         elif self.path == "/bg/start":
             bid = str(req.get("id") or f"srv_{int(time.time())}")
             cmd = req.get("command", "")

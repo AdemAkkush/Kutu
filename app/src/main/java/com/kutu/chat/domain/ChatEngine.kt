@@ -113,6 +113,7 @@ class ChatEngine(
     private val mcpClient: McpClient? = null,
     private val adbBridge: com.kutu.chat.domain.agent.AdbBridge? = null,
     private val memoryMeta: com.kutu.chat.data.MemoryMetaStore? = null,
+    private val termuxMirror: com.kutu.chat.domain.agent.TermuxMirror? = null,
 ) {
     private val chats = db.chatDao()
     private val messages = db.messageDao()
@@ -803,6 +804,7 @@ class ChatEngine(
                         meter = meter,
                     )
                 },
+                termuxMirror = if (hasTermux && liveSettings.termuxMirror) termuxMirror else null,
             )
             var usePromptFallback = false
             var sendStreamOptions = true
@@ -846,6 +848,7 @@ class ChatEngine(
                     planMode = planModeActive,
                     mcpServerNames = connectedMcpNames,
                     deferredGroups = if (promptFallback) emptyList() else deferrableGroups,
+                    termuxMirrorRoot = executor.termuxMirrorRoot,
                 )
                 // Dakikalı saat her turda sistem mesajını değiştirip sağlayıcı önbelleğini bozar; ajan için tarih yeterli.
                 val stableBase = baseSys.replace(Regex("""(Şu anki tarih ve saat: \d{4}-\d{2}-\d{2}) \d{2}:\d{2}"""), "$1")
@@ -1099,6 +1102,7 @@ class ChatEngine(
                                 termuxEnabled = hasTermux,
                                 termuxUrl = liveSettings.termuxUrl,
                                 termuxToken = liveSettings.termuxToken,
+                                termuxRunner = { c, t -> executor.runTermuxInProject(c, "", t) },
                             )
                             if (vRes.skippedReason.isNotBlank()) {
                                 toolRecords[vIdx] = toolRecords[vIdx].copy(
