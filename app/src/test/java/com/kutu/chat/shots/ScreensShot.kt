@@ -96,6 +96,41 @@ suspend fun load() = coroutineScope {
         }
     }
 
+    private fun seedAgent(): Long = runBlocking {
+        container.settings.update { it.copy(apiKey = "nvapi-test", termuxEnabled = true) }
+        val dao = container.db.chatDao()
+        val ws = java.io.File(ApplicationProvider.getApplicationContext<KutuApp>().filesDir, "ws/ibni").apply { mkdirs() }
+        java.io.File(ws, "main.py").writeText("print('merhaba')\n")
+        val id = dao.insert(ChatEntity(title = "PDF Veri Çıkarma Denemesi", model = "nvidia/nemotron-3-ultra-550b", createdAt = 1, updatedAt = System.currentTimeMillis(), titleLocked = true,
+            workspaceUri = ws.absolutePath, workspaceName = "İbni sina", agentAutoApprove = true))
+        val m = container.db.messageDao()
+        m.insert(MessageEntity(chatId = id, role = "user", content = "PDF'ten tabloları çıkaran betiği yaz ve Termux'ta dene", createdAt = 1))
+        val events = com.kutu.chat.domain.agent.AgentToolEvents.encode(listOf(
+            com.kutu.chat.domain.agent.AgentToolRecord("t1", "read_file", "main.py", status = com.kutu.chat.domain.agent.ToolStatus.COMPLETED, output = "1 | print('merhaba')", durationMs = 40),
+            com.kutu.chat.domain.agent.AgentToolRecord("t2", "edit_file", "main.py", status = com.kutu.chat.domain.agent.ToolStatus.COMPLETED, addedLines = 24, removedLines = 1, durationMs = 60,
+                diff = "@@ -1 +1,3 @@\n-print('merhaba')\n+import pdfplumber\n+def tablolar(yol):\n+    ..."),
+            com.kutu.chat.domain.agent.AgentToolRecord("t3", "termux_run", "pip install pdfplumber", argumentsJson = "{\"command\":\"pip install pdfplumber\"}", status = com.kutu.chat.domain.agent.ToolStatus.COMPLETED, output = "Termux çıkış kodu: 0\nSuccessfully installed pdfplumber", durationMs = 8200),
+            com.kutu.chat.domain.agent.AgentToolRecord("t4", "termux_run", "python main.py ornek.pdf", argumentsJson = "{\"command\":\"python main.py ornek.pdf\"}", status = com.kutu.chat.domain.agent.ToolStatus.ERROR, output = "Termux çıkış kodu: 1\nFileNotFoundError: ornek.pdf", durationMs = 900),
+        ))
+        m.insert(MessageEntity(chatId = id, role = "assistant", model = "nvidia/nemotron-3-ultra-550b", createdAt = 2, durationMs = 36_000,
+            reasoning = "Önce mevcut betiğe bakmalıyım. Sonra pdfplumber ile tabloları çıkaran bir fonksiyon yazıp Termux'ta denerim. Örnek PDF yoksa kullanıcıdan istemem gerekir.",
+            content = "Betiği yazdım: `main.py` artık PDF'teki tüm tabloları CSV olarak kaydediyor.\n\nTermux'ta denerken **ornek.pdf bulunamadı**. Bir PDF dosyasını proje klasörüne koyarsan tekrar çalıştırırım.",
+            toolEvents = events, promptTokens = 41_200, completionTokens = 2_300, cachedTokens = 30_100))
+        id
+    }
+
+    @Test fun agentDark() {
+        seedAgent()
+        val vm = ChatViewModel(container)
+        shot("agent_dark", true, "Betiği yazdım") { ChatScreen(vm, remember { SnackbarHostState() }, {}, {}, {}, {}) }
+    }
+
+    @Test fun agentLight() {
+        seedAgent()
+        val vm = ChatViewModel(container)
+        shot("agent_light", false, "Betiği yazdım") { ChatScreen(vm, remember { SnackbarHostState() }, {}, {}, {}, {}) }
+    }
+
     @Test fun chatLight() = chat(false, "chat_light")
     @Test fun chatDark() = chat(true, "chat_dark")
 

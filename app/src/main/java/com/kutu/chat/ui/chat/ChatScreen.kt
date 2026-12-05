@@ -179,7 +179,7 @@ private val AGENT_SUGGESTIONS = listOf(
     Suggestion(Icons.Default.FolderOpen, "Projeyi incele", "Proje yapısını incele ve ana dosyaları kısaca özetle"),
     Suggestion(Icons.Default.BugReport, "Hata bul", "Projede olası hata veya iyileştirme noktalarını tara ve raporla"),
     Suggestion(Icons.Default.Code, "Özellik ekle", "Projeye yeni bir özellik ekle: "),
-    Suggestion(Icons.Default.Terminal, "Test / kontrol", "Dosyaları kontrol et ve varsa test veya doğrulama komutlarını çalıştır"),
+    Suggestion(Icons.Default.Terminal, "Derle ve dene", "Projeyi derle ya da çalıştır; hata çıkarsa düzelt ve tekrar dene"),
 )
 
 private enum class PickerMode { SELECT, COMPARE }
@@ -448,12 +448,11 @@ fun ChatScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = { showWorkspacePicker = true }) {
-                            Icon(
-                                if (activeWorkspace != null) Icons.Default.FolderOpen else Icons.Default.Folder,
-                                contentDescription = "Çalışma alanı",
-                                tint = if (activeWorkspace != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        // Proje bağlıyken proje şeridi zaten görünür; üst çubukta tekrar etmeyelim.
+                        if (activeWorkspace == null) {
+                            IconButton(onClick = { showWorkspacePicker = true }) {
+                                Icon(Icons.Default.Folder, contentDescription = "Çalışma alanı", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                         IconButton(onClick = vm::newChat) {
                             Icon(Icons.Outlined.AddComment, contentDescription = "Yeni sohbet")
@@ -658,6 +657,8 @@ fun ChatScreen(
                 onFile = { pickFiles.launch(arrayOf("*/*")) },
                 onMic = ::launchDictation,
                 onSend = sendMessage,
+                planMode = activePlanMode,
+                onSetPlanMode = vm::setPlanMode,
             )
         }
     }
@@ -867,89 +868,66 @@ private fun WorkspaceStrip(
     onOpenControls: () -> Unit,
     onChangeWorkspace: () -> Unit,
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        shape = RoundedCornerShape(14.dp),
-    ) {
+    // İnce tek satır: proje adı + etkin modlar; Dosyalar ve kontroller sağda küçük düğmeler.
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(Modifier.fillMaxWidth()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            // Proje adı (dokununca çalışma alanı seçici açılır)
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(8.dp))
                     .clickable(onClick = onChangeWorkspace)
-                    .padding(vertical = 2.dp, horizontal = 2.dp),
+                    .padding(vertical = 6.dp, horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(17.dp))
-                Column(modifier = Modifier.weight(1f, fill = false)) {
+                Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                Text(
+                    workspace.name,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                val activeMeta = buildList {
+                    if (planMode) add("Plan")
+                    if (autoApprove) add("Otonom")
+                    if (githubBranch != null) add(githubBranch.take(14))
+                    if (adbEnabled) add("ADB") else if (termuxEnabled) add("Termux")
+                }
+                if (activeMeta.isNotEmpty()) {
                     Text(
-                        workspace.name,
-                        style = MaterialTheme.typography.labelLarge,
+                        activeMeta.joinToString(" · ", prefix = "· "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = muted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val activeMeta = buildList {
-                        if (planMode) add("Plan")
-                        if (autoApprove) add("Otonom")
-                        if (githubBranch != null) add(githubBranch.take(14))
-                        if (adbEnabled) add("ADB")
-                        else if (termuxEnabled) add("Termux")
-                    }
-                    if (activeMeta.isNotEmpty()) {
-                        Text(
-                            activeMeta.joinToString(" · "),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
             }
-
-            // Dosyalar (en sık kullanılan tek birincil kısayol)
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenExplorer),
+            TextButton(
+                onClick = onOpenExplorer,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                modifier = Modifier.height(32.dp),
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                    Text("Dosyalar", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 1)
-                }
+                Icon(Icons.Default.Code, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.size(4.dp))
+                Text("Dosyalar", style = MaterialTheme.typography.labelMedium)
             }
-
-            // Ajan & Proje Kontrol Paneli düğmesi (Plan, Otonom, Skills, GitHub, Termux, ADB tek temiz panelde)
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenControls),
-            ) {
-                Box(
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Default.Tune,
-                        contentDescription = "Proje ve ajan kontrolleri",
-                        modifier = Modifier.size(15.dp),
-                        tint = if (planMode || autoApprove) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            IconButton(onClick = onOpenControls, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Default.Tune,
+                    contentDescription = "Proje ve ajan kontrolleri",
+                    modifier = Modifier.size(17.dp),
+                    tint = if (planMode || autoApprove) MaterialTheme.colorScheme.primary else muted,
+                )
             }
         }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     }
 }
 
@@ -1443,8 +1421,11 @@ private fun InputBar(
     onFile: () -> Unit,
     onMic: () -> Unit,
     onSend: () -> Unit,
+    planMode: Boolean = false,
+    onSetPlanMode: ((Boolean) -> Unit)? = null,
 ) {
     var attachMenu by remember { mutableStateOf(false) }
+    var modeMenu by remember { mutableStateOf(false) }
     var templateMenu by remember { mutableStateOf(false) }
     val canSend = vm.input.isNotBlank() || vm.pending.isNotEmpty()
 
@@ -1473,6 +1454,43 @@ private fun InputBar(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column {
+                if (workspaceName != null && onSetPlanMode != null) {
+                    // Ajan / Plan kipi seçici (Plan: önce salt-okunur inceleme ve onaylı plan).
+                    Box(Modifier.padding(start = 12.dp, top = 8.dp)) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (planMode) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.clip(CircleShape).clickable { modeMenu = true },
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    if (planMode) Icons.AutoMirrored.Filled.FactCheck else Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(13.dp),
+                                    tint = if (planMode) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.primary,
+                                )
+                                Text(if (planMode) "Plan" else "Ajan", style = MaterialTheme.typography.labelMedium)
+                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Kip seç", modifier = Modifier.size(14.dp))
+                            }
+                        }
+                        DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Column { Text("Ajan"); Text("Dosyaları düzenler, komut çalıştırır", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
+                                leadingIcon = { Icon(Icons.Default.AutoAwesome, null) },
+                                onClick = { modeMenu = false; onSetPlanMode(false) },
+                            )
+                            DropdownMenuItem(
+                                text = { Column { Text("Plan"); Text("Önce inceler, plan sunar; onaydan sonra uygular", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.FactCheck, null) },
+                                onClick = { modeMenu = false; onSetPlanMode(true) },
+                            )
+                        }
+                    }
+                }
                 if (vm.pending.isNotEmpty() || vm.attaching) {
                     Row(
                         modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp),
@@ -1510,7 +1528,7 @@ private fun InputBar(
                     TextField(
                         value = vm.input,
                         onValueChange = vm::updateInput,
-                        placeholder = { Text(if (workspaceName != null) "$workspaceName · görev, /komut veya @dosya…" else "Mesaj yaz…") },
+                        placeholder = { Text(if (workspaceName != null) "Görev yaz… (/komut, @dosya)" else "Mesaj yaz…", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         maxLines = 8,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                         colors = TextFieldDefaults.colors(

@@ -83,6 +83,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -243,42 +244,30 @@ fun AssistantMessage(
     }
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Başlık: logo + model + sağlayıcı + ajan özeti / süre
+        // Başlık: tek ince satır (logo · model · sağlayıcı · süre). Araç/token özeti adımlar bölümünde.
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
-            KutuLogo(22.dp)
+            KutuLogo(16.dp)
+            val meta = buildList {
+                if (ref.provider != Providers.NVIDIA) add(Providers.name(ref.provider))
+                if (!streaming && message.durationMs > 0) add(formatSeconds(message.durationMs))
+            }
             Text(
                 ref.display.ifBlank { "Asistan" },
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
             )
-            if (ref.provider != Providers.NVIDIA) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
-                    Text(
-                        Providers.name(ref.provider),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-            }
-            if (!streaming && toolEvents.isNotEmpty()) {
-                AgentTurnSummaryPill(toolEvents, message.promptTokens + message.completionTokens, message.promptTokens, message.cachedTokens, message.cost)
-            }
-            if (!streaming && message.durationMs > 0) {
+            if (meta.isNotEmpty()) {
                 Text(
-                    "· " + formatSeconds(message.durationMs),
+                    meta.joinToString(" · ", prefix = "· "),
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                     maxLines = 1,
                 )
             }
@@ -310,8 +299,16 @@ fun AssistantMessage(
         }
 
         if (toolEvents.isNotEmpty()) {
-            ToolCallList(
+            AgentStepsSection(
                 events = toolEvents,
+                streaming = streaming,
+                tokens = message.promptTokens + message.completionTokens,
+                promptTokens = message.promptTokens,
+                cachedTokens = message.cachedTokens,
+                cost = message.cost,
+            ) { shown ->
+            ToolCallList(
+                events = shown,
                 pendingApproval = pendingApproval,
                 pendingQuestion = pendingQuestion,
                 pendingPlan = pendingPlan,
@@ -323,6 +320,7 @@ fun AssistantMessage(
                 onRespondPlan = onRespondPlan,
                 onUndo = onUndoTool,
             )
+            }
         }
 
         if (split.answer.isNotBlank()) {
@@ -359,9 +357,10 @@ fun AssistantMessage(
                     clipboard.setText(AnnotatedString(split.answer))
                     copiedAnswer = true
                 }
+                // Eski mesajlarda yalnızca kopyala ve "diğer"; sesli okuma/yeniden üretme son yanıtta.
                 if (speaking && preparingSpeech) {
                     Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp) }
-                } else {
+                } else if (isLast || speaking) {
                     ActionIcon(if (speaking) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp, if (speaking) "Okumayı durdur" else "Sesli oku") { onSpeak(split.answer) }
                 }
                 if (isLast) ActionIcon(Icons.Default.Refresh, "Yeniden üret", onClick = onRegenerate)
@@ -755,65 +754,48 @@ private fun ActionIcon(
 private fun ThinkingBlock(text: String, active: Boolean) {
     var expanded by remember { mutableStateOf(false) }
     val wordCount = remember(text) { text.trim().split(Regex("\\s+")).count { it.isNotEmpty() } }
-    val stripeColor = MaterialTheme.colorScheme.tertiary.copy(alpha = if (active) 0.9f else 0.5f)
-    Surface(
-        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.38f),
-        border = BorderStroke(
-            1.dp,
-            if (active) MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-        ),
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(
+    val muted = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .drawBehind {
-                    drawRect(color = stripeColor, size = Size(3.dp.toPx(), size.height))
-                }
+                .clip(RoundedCornerShape(8.dp))
                 .clickable { expanded = !expanded }
-                .padding(start = 15.dp, end = 12.dp, top = 9.dp, bottom = 9.dp),
+                .padding(vertical = 4.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.Psychology, contentDescription = null, modifier = Modifier.size(17.dp), tint = MaterialTheme.colorScheme.tertiary)
-                Text(
-                    if (active) "Düşünüyor…" else "Düşünce süreci",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (active) {
-                    TypingDots(color = MaterialTheme.colorScheme.tertiary)
-                } else if (wordCount > 0) {
-                    Text(
-                        "$wordCount kelime",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Icon(
-                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            AnimatedVisibility(visible = expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                        .heightIn(max = 260.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            Icon(
+                Icons.Default.Psychology,
+                contentDescription = null,
+                modifier = Modifier.size(15.dp),
+                tint = if (active) MaterialTheme.colorScheme.tertiary else muted,
+            )
+            Text(
+                if (active) "Düşünüyor" else "Düşündü" + if (wordCount > 0) " · $wordCount kelime" else "",
+                style = MaterialTheme.typography.labelMedium,
+                color = muted,
+                maxLines = 1,
+            )
+            if (active) TypingDots(color = MaterialTheme.colorScheme.tertiary)
+            Icon(
+                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = if (expanded) "Düşünceyi gizle" else "Düşünceyi göster",
+                tint = muted,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        AnimatedVisibility(visible = expanded, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            val line = MaterialTheme.colorScheme.outlineVariant
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, start = 8.dp)
+                    .drawBehind { drawRect(color = line, size = Size(2.dp.toPx(), size.height)) }
+                    .padding(start = 12.dp)
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(text.trim(), style = MaterialTheme.typography.bodySmall, color = muted)
             }
         }
     }
@@ -824,4 +806,88 @@ internal fun formatTokens(n: Long): String = when {
     n >= 1_000_000 -> String.format(java.util.Locale("tr"), "%.1fM", n / 1_000_000.0)
     n >= 1_000 -> String.format(java.util.Locale("tr"), "%.1fK", n / 1_000.0)
     else -> n.toString()
+}
+
+/**
+ * Ajan adımlarını tek satırlık özet altında toplar ("6 adım · 1 hata · +24 −1 · 43K token").
+ * Biten turlarda varsayılan kapalıdır; plan, ekran görüntüsü, önizleme ve onay bekleyen kartlar kapalıyken de görünür.
+ * Çalışırken yalnızca son birkaç adım gösterilir, öncekiler tek satırda toplanır.
+ */
+@Composable
+private fun AgentStepsSection(
+    events: List<AgentToolRecord>,
+    streaming: Boolean,
+    tokens: Long,
+    promptTokens: Long,
+    cachedTokens: Long,
+    cost: Double,
+    list: @Composable (List<AgentToolRecord>) -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val errors = remember(events) { events.count { it.status == ToolStatus.ERROR } }
+    val added = remember(events) { events.sumOf { it.addedLines } }
+    val removed = remember(events) { events.sumOf { it.removedLines } }
+    val highlight = remember(events) {
+        events.filter {
+            it.name == AgentTools.SUBMIT_PLAN || it.name == AgentTools.ADB_SCREENSHOT || it.name == AgentTools.PREVIEW_WEB ||
+                it.status == ToolStatus.AWAITING_APPROVAL || it.status == ToolStatus.AWAITING_ANSWER
+        }
+    }
+    val liveKeep = 3
+    val hiddenWhileLive = if (streaming && !expanded) (events.size - liveKeep).coerceAtLeast(0) else 0
+    val showHeader = !streaming || hiddenWhileLive > 0 || expanded
+    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (showHeader) {
+            val muted = MaterialTheme.colorScheme.onSurfaceVariant
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    if (streaming && !expanded) "$hiddenWhileLive önceki adım" else "${events.size} adım",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = muted,
+                )
+                if (errors > 0) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
+                    Text("$errors hata", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
+                }
+                if (!streaming && (added > 0 || removed > 0)) {
+                    Text("+$added", style = MaterialTheme.typography.labelMedium, color = Color(0xFF22C55E))
+                    Text("−$removed", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error.copy(alpha = 0.85f))
+                }
+                if (!streaming && tokens > 0) {
+                    val extra = buildString {
+                        append(formatTokens(tokens)).append(" token")
+                        if (cachedTokens > 0 && promptTokens > 0) append(" · %").append(cachedTokens * 100 / promptTokens).append(" önbellek")
+                        if (cost > 0) append(" · $").append(String.format(java.util.Locale.US, if (cost < 0.01) "%.4f" else "%.2f", cost))
+                    }
+                    Text(
+                        "· $extra",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = muted.copy(alpha = 0.75f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                Icon(
+                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Adımları gizle" else "Adımları göster",
+                    tint = muted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+        when {
+            expanded -> list(events)
+            streaming -> list(events.takeLast(liveKeep))
+            highlight.isNotEmpty() -> list(highlight)
+        }
+    }
 }
