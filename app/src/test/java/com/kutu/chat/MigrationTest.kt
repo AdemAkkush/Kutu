@@ -84,4 +84,19 @@ class MigrationTest {
             assertEquals(0, it.getLong(2))
         }
     }
+
+    @Test fun migrate5To6AddsCacheAndCostColumns() {
+        helper.createDatabase("migtest56", 5).apply {
+            execSQL("INSERT INTO chats (id,title,titleLocked,model,systemPrompt,summary,summarizedUpTo,pinned,createdAt,updatedAt,persona,provider,workspaceUri,workspaceName,agentAutoApprove) VALUES (9,'Sohbet',1,'m','','',0,0,10,20,'','openai','','',0)")
+            execSQL("INSERT INTO messages (id,chatId,role,content,reasoning,model,status,error,createdAt,attachments,versions,activeVersion,durationMs,firstTokenMs,toolEvents,promptTokens,completionTokens) VALUES (2,9,'assistant','selam','','openai:m',0,'',11,'','',0,500,120,'',1000,20)")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate("migtest56", 6, true, AppDatabase.MIGRATION_5_6)
+        db.query("SELECT promptTokens, cachedTokens, cost FROM messages WHERE id = 2").use {
+            it.moveToFirst()
+            assertEquals(1000, it.getLong(0))
+            assertEquals(0, it.getLong(1))
+            assertEquals(0.0, it.getDouble(2), 0.0)
+        }
+    }
 }

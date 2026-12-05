@@ -78,6 +78,9 @@ data class MessageEntity(
     /** Bu yanıt için harcanan tahmini/gerçek giriş (prompt) ve çıkış tokenı; 0 = bilinmiyor. */
     @ColumnInfo(defaultValue = "0") val promptTokens: Long = 0,
     @ColumnInfo(defaultValue = "0") val completionTokens: Long = 0,
+    /** Giriş tokenlarından sağlayıcı önbelleğinden okunan kısım ve OpenRouter'ın bildirdiği maliyet (USD). */
+    @ColumnInfo(defaultValue = "0") val cachedTokens: Long = 0,
+    @ColumnInfo(defaultValue = "0") val cost: Double = 0.0,
 )
 
 /** Tüm sohbetlerde geçerli uzun süreli hafıza kaydı. */

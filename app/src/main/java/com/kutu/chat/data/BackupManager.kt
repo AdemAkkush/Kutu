@@ -67,6 +67,8 @@ data class BackupMessage(
     val toolEvents: String = "",
     val promptTokens: Long = 0,
     val completionTokens: Long = 0,
+    val cachedTokens: Long = 0,
+    val cost: Double = 0.0,
 )
 
 @Serializable data class BackupMemory(val content: String, val enabled: Boolean, val createdAt: Long)
@@ -112,7 +114,7 @@ class BackupManager(
                     BackupMessage(
                         it.role, it.content, it.reasoning, it.model, it.status, it.error, it.createdAt,
                         it.attachments, it.versions, it.activeVersion, it.durationMs, it.firstTokenMs, it.toolEvents,
-                        it.promptTokens, it.completionTokens,
+                        it.promptTokens, it.completionTokens, it.cachedTokens, it.cost,
                     )
                 },
                 provider = chat.provider,
@@ -183,6 +185,7 @@ class BackupManager(
                         attachments = it.attachments, versions = it.versions, activeVersion = it.activeVersion,
                         durationMs = it.durationMs, firstTokenMs = it.firstTokenMs, toolEvents = it.toolEvents,
                         promptTokens = it.promptTokens, completionTokens = it.completionTokens,
+                        cachedTokens = it.cachedTokens, cost = it.cost,
                     ),
                 )
             }

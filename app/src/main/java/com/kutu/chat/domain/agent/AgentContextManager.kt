@@ -12,11 +12,15 @@ import kotlinx.serialization.json.JsonPrimitive
 /**
  * Ajan döngüsünde her adım konuşmanın **tamamını** yeniden gönderir; bu yüzden eski araç çıktıları ve
  * dosya içerikleri (write_file/edit_file argümanları) her adımda tekrar tekrar faturalanır ve toplam token
- * adım sayısının karesiyle büyür. Bu sınıf konuşmayı bir token bütçesinde tutar:
+ * adım sayısının karesiyle büyür. Bu sınıf konuşmayı bir token bütçesinde tutar.
  *
- * 1. Son birkaç adım dışındaki büyük araç çıktılarını baş+son özetine indirir.
+ * **Önbellek dostu (append-only):** OpenRouter/DeepSeek/OpenAI gibi sağlayıcılar daha önce gönderilmiş aynı
+ * öneki önbellekten çok ucuza sayar. Önek her adımda değişirse önbellek hiç tutmaz. Bu yüzden bütçe aşılmadıkça
+ * konuşmaya **hiç dokunulmaz**; aşıldığında tek seferde bütçenin ~yarısına sıkıştırılır ve sonra yine sabit kalır:
+ *
+ * 1. Son birkaç adım dışındaki büyük araç çıktılarını baş+son özetine indirir, eski ekran görüntülerini atar.
  * 2. Eski asistan mesajlarındaki büyük araç argümanlarını (dosya içerikleri) kısaltır; JSON geçerli kalır.
- * 3. Hâlâ bütçe aşılıyorsa en eski ara adımları (asistan çağrısı + araç yanıtları birlikte) tek satırlık nota çevirir.
+ * 3. Hâlâ hedefin üstündeyse en eski ara adımları (asistan çağrısı + araç yanıtları birlikte) tek satırlık nota çevirir.
  *
  * Sistem mesajı, kullanıcının asıl isteği ve son adımlar her zaman korunur.
  */
@@ -29,33 +33,35 @@ object AgentContextManager {
     fun estimate(m: ChatMessageDto): Int =
         TokenEstimator.estimate(m) + m.toolCalls.sumOf { (it.function.arguments.length + it.function.name.length) / 3 + 8 }
 
-    data class Result(val tokensBefore: Int, val tokensAfter: Int, val droppedSteps: Int)
+    /** [compacted]: konuşma değiştirildi (önbellek öneki bu istekte yeniden oluşur). */
+    data class Result(val tokensBefore: Int, val tokensAfter: Int, val droppedSteps: Int, val compacted: Boolean = false)
 
     /**
      * [protectedPrefix]: baştan dokunulmayacak mesaj sayısı (sistem + temel sohbet geçmişi).
-     * [budgetTokens]: araç tanımları hariç hedef bağlam büyüklüğü.
+     * [budgetTokens]: araç tanımları hariç bağlam üst sınırı; aşılınca [targetRatio] oranına sıkıştırılır.
      */
     fun fit(
         conversation: MutableList<ChatMessageDto>,
         protectedPrefix: Int,
         budgetTokens: Int,
         toolDefsChars: Int = 0,
-        keepRecentSteps: Int = 4,
+        keepRecentSteps: Int = 3,
+        targetRatio: Double = 0.5,
     ): Result {
         val before = estimateTokens(conversation, toolDefsChars)
-        val budget = budgetTokens + toolDefsChars / 3
+        val defs = toolDefsChars / 3
+        if (before <= budgetTokens.toLong() + defs) return Result(before, before, 0)
+        val target = (budgetTokens * targetRatio).toInt() + defs
         val prefix = protectedPrefix.coerceIn(1, conversation.size)
 
-        // 1-2: Her adımda uygulanan hafif sıkıştırma (son adımlar tam kalır).
-        shrinkOld(conversation, prefix, keepRecentSteps, toolLimit = 1_500, argLimit = 400)
-        if (estimateTokens(conversation, toolDefsChars) <= budget) {
-            return Result(before, estimateTokens(conversation, toolDefsChars), 0)
+        stripOldImages(conversation, prefix)
+        shrinkOld(conversation, prefix, keepRecentSteps, toolLimit = 1_200, argLimit = 300)
+        if (estimateTokens(conversation, toolDefsChars) > target) {
+            shrinkOld(conversation, prefix, keepRecent = 1, toolLimit = 400, argLimit = 160)
         }
-        // Bütçe aşılıyor: daha sert sıkıştır.
-        shrinkOld(conversation, prefix, keepRecent = 2, toolLimit = 500, argLimit = 160)
         var dropped = 0
-        // 3: En eski ara adımları birlikte düşür (tool_call ↔ tool yanıtı eşleşmesi bozulmasın).
-        while (estimateTokens(conversation, toolDefsChars) > budget) {
+        // En eski ara adımları birlikte düşür (tool_call ↔ tool yanıtı eşleşmesi bozulmasın).
+        while (estimateTokens(conversation, toolDefsChars) > target) {
             val range = oldestStepRange(conversation, prefix) ?: break
             val removed = conversation.subList(range.first, range.last + 1)
             val names = removed.flatMap { m -> m.toolCalls.map { it.function.name } }
@@ -70,7 +76,16 @@ object AgentContextManager {
                 conversation.add(range.first, ChatMessageDto(role = "user", content = dropNote(1, names)))
             }
         }
-        return Result(before, estimateTokens(conversation, toolDefsChars), dropped)
+        return Result(before, estimateTokens(conversation, toolDefsChars), dropped, compacted = true)
+    }
+
+    /** Son görsel dışındaki (ör. eski ADB ekran görüntüleri) görselleri metin notuna çevirir. */
+    private fun stripOldImages(conversation: MutableList<ChatMessageDto>, prefix: Int) {
+        val withImages = conversation.indices.filter { it >= prefix && conversation[it].images.isNotEmpty() }
+        for (i in withImages.dropLast(1)) {
+            val m = conversation[i]
+            conversation[i] = m.copy(images = emptyList(), content = m.content + "\n[Eski görsel token tasarrufu için kaldırıldı]")
+        }
     }
 
     private const val DROP_NOTE_PREFIX = "[Bağlam bütçesi: daha önceki "

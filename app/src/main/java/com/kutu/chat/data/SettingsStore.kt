@@ -76,6 +76,10 @@ data class AppSettings(
     val agentMaxSteps: Int = 50,
     /** Ajan döngüsünde her istekte gönderilen bağlamın token bütçesi (araç tanımları hariç); 0 = sınırsız. */
     val agentContextTokens: Int = 32_000,
+    /** GitHub/ADB/web/MCP gibi araç gruplarını yalnızca model istediğinde gönder (her istekte ~5K token tasarruf). */
+    val agentLazyTools: Boolean = true,
+    /** Alt ajanlar (araştırma/inceleme) ayarlanmışsa arka plan modeliyle çalışsın. */
+    val subagentUseBackgroundModel: Boolean = true,
     /** Modelden yanıt/akış bekleme zaman aşımı saniyesi (varsayılan 600 sn = 10 dk; 0 = sınırsız). */
     val responseTimeoutSec: Int = 600,
     /** GitHub Personal Access Token (Android Keystore ile şifreli saklanır). */
@@ -215,6 +219,8 @@ class SettingsStore(private val context: Context) {
             dynamicColor = prefs.getBoolean("dynamicColor", d.dynamicColor),
             agentAutoApproveDefault = prefs.getBoolean("agentAutoApproveDefault", d.agentAutoApproveDefault),
             agentMaxSteps = prefs.getInt("agentMaxSteps", d.agentMaxSteps).let { if (it <= 0) 0 else it.coerceIn(5, 300) },
+            agentLazyTools = prefs.getBoolean("agentLazyTools", d.agentLazyTools),
+            subagentUseBackgroundModel = prefs.getBoolean("subagentUseBackgroundModel", d.subagentUseBackgroundModel),
             agentContextTokens = prefs.getInt("agentContextTokens", d.agentContextTokens).let { if (it <= 0) 0 else it.coerceIn(8_000, 400_000) },
             responseTimeoutSec = prefs.getInt("responseTimeoutSec", d.responseTimeoutSec).let { if (it <= 0) 0 else it.coerceIn(60, 3600) },
             githubToken = readGithubToken(),
@@ -246,6 +252,8 @@ class SettingsStore(private val context: Context) {
             .putBoolean("agentAutoApproveDefault", s.agentAutoApproveDefault)
             .putInt("agentMaxSteps", s.agentMaxSteps)
             .putInt("agentContextTokens", s.agentContextTokens)
+            .putBoolean("agentLazyTools", s.agentLazyTools)
+            .putBoolean("subagentUseBackgroundModel", s.subagentUseBackgroundModel)
             .putInt("responseTimeoutSec", s.responseTimeoutSec)
             .putString("githubUser", s.githubUser)
             .putBoolean("termuxEnabled", s.termuxEnabled)

@@ -98,6 +98,8 @@ object AgentTools {
     const val SUBMIT_PLAN = "submit_plan"
     const val RUN_SUBAGENT = "run_subagent"
     const val VERIFY_PROJECT = "verify_project"
+    /** Ertelenmiş araç gruplarını o tura ekleyen meta araç (bkz. [TOOL_GROUPS]). */
+    const val LOAD_TOOLS = "load_tools"
     const val ADB_STATUS = "adb_status"
     const val ADB_INSTALL = "adb_install"
     const val ADB_LOGCAT = "adb_logcat"
@@ -153,6 +155,7 @@ object AgentTools {
             INSTALL_SKILL,
             SUBMIT_PLAN,
             RUN_SUBAGENT,
+            LOAD_TOOLS,
             VERIFY_PROJECT,
             ADB_STATUS,
             ADB_INSTALL,
@@ -162,6 +165,46 @@ object AgentTools {
             ADB_SHELL,
         )
     }
+
+    /**
+     * Her istekte gönderilmeyen, model `load_tools` ile istediğinde (ya da doğrudan çağırdığında) eklenen araç grupları.
+     * Araç tanımları her istekte yeniden faturalandığı için yalnızca temel araçları baştan göndermek ~5K token/istek kazandırır.
+     */
+    val TOOL_GROUPS: Map<String, String> = linkedMapOf(
+        "github" to "GitHub: commits, diffs, branches, pull/push, PRs, issues, CI status/logs, workflows, releases",
+        "adb" to "Android device over ADB: install APK, logcat, screenshot, UI tree, shell (tap/swipe/input)",
+        "background" to "Long-running Termux processes: start dev servers/watchers, read logs, stop",
+        "web" to "Web search, fetch docs/URLs, live HTML preview",
+        "skills" to "List/find/install reusable SKILL.md skills",
+        "memory" to "Persist project rules (KUTU.md) and long-term user/project memory",
+        "mcp" to "Tools from connected external MCP servers",
+    )
+
+    /** Aracın ait olduğu ertelenmiş grup; temel (her zaman gönderilen) araçlar için null. */
+    fun groupOf(name: String): String? = when {
+        name.startsWith("github_") -> "github"
+        name.startsWith("adb_") -> "adb"
+        name in setOf(TERMUX_BG_START, TERMUX_BG_LOGS, TERMUX_BG_STOP) -> "background"
+        name in setOf(WEB_SEARCH, WEB_FETCH, PREVIEW_WEB) -> "web"
+        name in setOf(LIST_SKILLS, FIND_SKILLS, INSTALL_SKILL) -> "skills"
+        name in setOf(PROJECT_MEMORY, MEMORY_MANAGE) -> "memory"
+        name.startsWith("mcp__") -> "mcp"
+        else -> null
+    }
+
+    /** [groups] içinden [available] tanımlarında gerçekten aracı olanlar için `load_tools` tanımı. */
+    fun loadToolsDefinition(groups: Collection<String>): ToolDefinition = ToolDefinition(function = ToolFunctionDef(
+        name = LOAD_TOOLS,
+        description = "Enable extra tool groups for the rest of this task. Available: " +
+            groups.joinToString("; ") { "'$it' (${TOOL_GROUPS[it].orEmpty()})" } + ". Load a group only when you need it.",
+        parameters = schema(listOf("groups"), mapOf(
+            "groups" to JsonObject(mapOf(
+                "type" to JsonPrimitive("array"),
+                "items" to JsonObject(mapOf("type" to JsonPrimitive("string"))),
+                "description" to JsonPrimitive("Group names to enable, e.g. [\"github\"]."),
+            )),
+        )),
+    ))
 
     val MUTATING_TOOLS = setOf(
         WRITE_FILE, EDIT_FILE, MULTI_EDIT, DELETE_FILE, MOVE_FILE,
@@ -210,6 +253,7 @@ object AgentTools {
         name == INSTALL_SKILL -> "Projeye beceri ekle"
         name == SUBMIT_PLAN -> "Uygulama planı"
         name == RUN_SUBAGENT -> "Alt ajan çalıştır"
+        name == LOAD_TOOLS -> "Araç grubu yükle"
         name == VERIFY_PROJECT -> "Projeyi doğrula (Test/Derleme)"
         name == ADB_STATUS -> "ADB bağlantı durumu"
         name == ADB_INSTALL -> "ADB APK kur & başlat"
@@ -296,9 +340,14 @@ object AgentTools {
         )))
         add(ToolDefinition(function = ToolFunctionDef(
             name = READ_FILE,
-            description = "Read a text file with line numbers.",
-            parameters = schema(listOf("path"), mapOf(
+            description = "Read a text file with line numbers. To read several files in ONE call, pass `paths` instead of `path`.",
+            parameters = schema(emptyList(), mapOf(
                 "path" to prop("string", "Relative file path."),
+                "paths" to JsonObject(mapOf(
+                    "type" to JsonPrimitive("array"),
+                    "items" to JsonObject(mapOf("type" to JsonPrimitive("string"))),
+                    "description" to JsonPrimitive("Several files at once; each item 'path' or 'path:start-end' (e.g. 'src/A.kt:40-120')."),
+                )),
                 "start_line" to prop("integer", "1-based start line (default: 1)."),
                 "end_line" to prop("integer", "1-based inclusive end line (default: start_line + 249)."),
             )),
@@ -786,6 +835,11 @@ class AgentToolExecutor(
 ) {
     private fun JsonObject.str(key: String): String = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
     private fun JsonObject.int(key: String, default: Int): Int = (this[key] as? JsonPrimitive)?.intOrNull ?: default
+    private fun JsonObject.strList(key: String): List<String> = when (val v = this[key]) {
+        is kotlinx.serialization.json.JsonArray -> v.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+        is JsonPrimitive -> v.contentOrNull.orEmpty().split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+        else -> emptyList()
+    }
     private fun JsonObject.bool(key: String, default: Boolean): Boolean = (this[key] as? JsonPrimitive)?.booleanOrNull ?: default
 
     /** Argümanları doğrular ve kullanıcı onayı öncesinde diff/komut önizlemesini hazırlar. */
@@ -803,7 +857,11 @@ class AgentToolExecutor(
                     val p = args.str("path").ifBlank { "." }
                     PreparedToolCall(toolCallId, name, args, rawArgs, p, "Klasör: $p", mutating = false)
                 }
-                AgentTools.READ_FILE -> {
+                AgentTools.READ_FILE -> if (args.strList("paths").isNotEmpty()) {
+                    val ps = args.strList("paths")
+                    val summary = ps.take(4).joinToString(", ") + if (ps.size > 4) " +${ps.size - 4}" else ""
+                    PreparedToolCall(toolCallId, name, args, rawArgs, summary, "Dosyalar: $summary", mutating = false)
+                } else {
                     val p = args.str("path")
                     val s = args.int("start_line", 1)
                     val e = args.int("end_line", 250)
@@ -1654,7 +1712,24 @@ class AgentToolExecutor(
     }
 
     private suspend fun execReadFile(args: JsonObject): ToolExecutionResult {
+        val many = args.strList("paths")
+        if (many.isNotEmpty()) {
+            val parts = many.take(12).map { spec ->
+                val m = Regex("""^(.+?):(\d+)(?:-(\d+))?$""").find(spec)
+                val obj = if (m != null) {
+                    val st = m.groupValues[2].toInt()
+                    val en = m.groupValues[3].toIntOrNull() ?: (st + 249)
+                    JsonObject(mapOf("path" to JsonPrimitive(m.groupValues[1]), "start_line" to JsonPrimitive(st), "end_line" to JsonPrimitive(en)))
+                } else JsonObject(mapOf("path" to JsonPrimitive(spec)))
+                runCatching { execReadFile(obj).modelOutput }.getOrElse { "# $spec\nHata: ${it.message}" }
+            }
+            val perFile = MAX_TOOL_MODEL_CHARS / parts.size.coerceAtLeast(1)
+            val body = parts.joinToString("\n\n") { if (it.length > perFile) it.take(perFile) + "\n… (kısaltıldı; bu dosyayı tek başına aralıkla okuyun)" else it }
+            val note = if (many.size > 12) "\n\n(${many.size - 12} dosya daha istendi; bir sonraki çağrıda okuyun)" else ""
+            return ToolExecutionResult(true, body + note, body.take(4000))
+        }
         val path = args.str("path")
+        if (path.isBlank()) return ToolExecutionResult(false, "Hata: `path` ya da `paths` gerekli.", "Dosya yolu yok.")
         val content = backend.readFile(path)
         val lines = content.split('\n')
         val total = lines.size
@@ -2705,37 +2780,41 @@ object AgentSystemPrompt {
         skillsIndex: String = "",
         planMode: Boolean = false,
         mcpServerNames: List<String> = emptyList(),
+        /** `load_tools` ile sonradan yüklenecek gruplar; boşsa tüm araçlar baştan gönderilir. */
+        deferredGroups: Collection<String> = emptyList(),
     ): String = buildString {
+        fun loadHint(group: String) = if (group in deferredGroups) " — first call `load_tools([\"$group\"])`" else ""
         append("\n\n## Coding Agent Environment (Android)\n")
         append("You are an autonomous coding agent directly connected to the user's **$workspaceName** project.\n")
         append("ALWAYS reply to the user in their language (Turkish by default), while calling tools with exact valid JSON arguments.\n")
         append("- Workspace root: `$rootPath`\n")
         append("- Shell (`run_shell`): ").append(if (hasShell) "Enabled (/system/bin/sh in project root)" else "Disabled (SAF folder — file tools only)").append('\n')
         if (hasTermux) {
-            append("- Local Termux Linux (`termux_run`, `termux_bg_start`, `termux_bg_logs`, `termux_bg_stop`, `verify_project`): Enabled (auto-wakes on demand). You can compile/test (`gradle`, `java`, `python`, `node`, `npm`, `aapt2`), install missing packages (`pkg install -y`, `pip install`, `npm install`, `sdkmanager`), or launch dev servers.\n")
+            append("- Local Termux Linux (`termux_run`, `verify_project`): Enabled (auto-wakes). Compile/test (`gradle`, `java`, `python`, `node`, `npm`), install packages (`pkg install -y`, `pip`, `npm`). Long-running servers: `termux_bg_*`${loadHint("background")}.\n")
         }
         if (hasAdb) {
-            append("- Wireless ADB (`adb_status`, `adb_install`, `adb_logcat`, `adb_screenshot`, `adb_ui_tree`, `adb_shell`): Enabled (auto-discovers port via mDNS & installs Termux `android-tools` if needed). You can install compiled APKs directly onto this phone, launch them, inspect live Logcat/crash traces, capture screenshots, read UI coordinates, and automate taps/inputs.\n")
+            append("- ADB to an Android device (`adb_status`, `adb_install`, `adb_logcat`, `adb_screenshot`, `adb_ui_tree`, `adb_shell`)${loadHint("adb")}: install APKs, read crash logs, screenshots, UI coordinates, taps/inputs.\n")
         }
         if (githubRepo.isNotBlank()) {
-            append("- Linked GitHub repo: `$githubRepo` (branch: `$githubBranch`).\n")
-            append("  - **IMPORTANT (No local `.git` folder)**: This workspace syncs with GitHub via Kutu's built-in REST API tools — NEVER run `git status`, `git log`, `git diff`, or `git push` in shell/Termux for this workspace. ALWAYS use the `github_*` tools instead.\n")
+            append("- Linked GitHub repo: `$githubRepo` (branch: `$githubBranch`)${loadHint("github")}.\n")
+            append("  - **IMPORTANT (No local `.git` folder)**: This workspace syncs with GitHub via Kutu's built-in REST API tools — NEVER run `git` in shell/Termux for this workspace. ALWAYS use the `github_*` tools.\n")
             if (hasGitHubToken) {
-                append("  - **GitHub write access: ENABLED (authenticated token is configured)** — you CAN directly commit & push changes with `github_push(commit_message=...)` (it auto-pulls non-conflicting remote commits first), create branches (`github_create_branch`), switch branches (`github_branches`), open PRs (`github_create_pr`), post issue/PR comments (`github_comment`), and dispatch workflows (`github_run_workflow`).\n")
+                append("  - **GitHub write access: ENABLED (authenticated token is configured)** — commit & push with `github_push(commit_message=...)` (auto-pulls first); history via `github_commits`/`github_commit_diff`; also branches, PRs, comments, workflows.\n")
             } else {
-                append("  - **GitHub write access: READ-ONLY (no token configured)** — you can inspect commits, diffs, branches, issues, PRs, and CI; tell the user to add a GitHub token in Settings → GitHub if they want you to push.\n")
+                append("  - **GitHub write access: READ-ONLY (no token configured)** — you can inspect commits (`github_commits`), diffs, branches, issues, PRs and CI; tell the user to add a GitHub token in Settings → GitHub to push (`github_push`).\n")
             }
-            append("  - GitHub tools: `github_status` (local diffs + live remote HEAD + latest commits), `github_commits` (commit history), `github_commit_diff` (inspect any commit), `github_branches` (list/switch branches), `github_compare` (`base...head`), `github_pull`, `github_push`, `github_create_branch`, `github_ci_status`, `github_ci_logs`, `github_run_workflow`, `github_issues`, `github_create_pr`, `github_pr_diff`, `github_comment`, `github_download_release`.\n")
+            if ("github" !in deferredGroups) {
+                append("  - GitHub tools: `github_status`, `github_commits`, `github_commit_diff`, `github_branches`, `github_compare`, `github_pull`, `github_push`, `github_create_branch`, `github_ci_status`, `github_ci_logs`, `github_run_workflow`, `github_issues`, `github_create_pr`, `github_pr_diff`, `github_comment`, `github_download_release`.\n")
+            }
         }
         if (mcpServerNames.isNotEmpty()) {
-            append("- Connected external MCP servers (`mcp__*` tools): ${mcpServerNames.joinToString(", ")}.\n")
+            append("- Connected external MCP servers (`mcp__*` tools): ${mcpServerNames.joinToString(", ")}${loadHint("mcp")}.\n")
         }
         if (planMode) {
             append("\n### PLAN MODE ACTIVE (Read-Only Until Approved)\n")
-            append("You are currently in **Plan Mode**:\n")
-            append("- Explore the codebase using ONLY read-only tools (`read_file`, `code_outline`, `search_files`, `find_files`, `list_skills`, `load_skill`, `run_subagent`).\n")
+            append("- Explore using ONLY read-only tools (`read_file`, `code_outline`, `search_files`, `find_files`, `load_skill`, `run_subagent`).\n")
             append("- Do NOT edit, write, delete files, or run mutating commands yet.\n")
-            append("- Once your design is ready, call `submit_plan(title, summary, steps, files)` to present an interactive plan card for user approval. After approval, you may execute the plan immediately.\n")
+            append("- When ready, call `submit_plan(title, summary, steps, files)` for user approval; after approval implement it.\n")
         }
         if (repoMap.isNotBlank()) {
             append("\n### Repository Map (Auto-Indexed Files & Key Symbols)\n")
@@ -2747,22 +2826,27 @@ object AgentSystemPrompt {
         if (skillsIndex.isNotBlank()) {
             append("\n### Agent Skills (SKILL.md)\n")
             append(skillsIndex.trim()).append('\n')
+            append("If a task matches a skill, call `load_skill(name)` first.\n")
         }
         if (projectRules.isNotBlank()) {
             append("\n### Persistent Project Rules (KUTU.md)\n")
             append(projectRules.trim().take(5000)).append('\n')
         }
-        append("\n### Tool Selection Playbook\n")
-        append("1. **Use Repo Map & Explore surgically**: Consult the Repository Map above first; use `code_outline`, `find_files`, or `search_files` and `read_file` on exact line ranges.\n")
-        append("2. **Leverage Skills (`SKILL.md`)**: If a task matches an installed skill, call `load_skill(name)` first. If the user asks for skills or the project lacks reusable best-practice skills, call `find_skills` and `install_skill` to add `.kutu/skills/<name>/SKILL.md`.\n")
-        append("3. **Plan complex work**: Call `todo_write` for multi-step tracking; in Plan Mode (or high-risk refactors) call `submit_plan` before writing code.\n")
-        append("4. **Delegate heavy exploration/reviews**: Use `run_subagent(role=\"research\"|\"reviewer\", task=...)` to inspect large codebases, dissect logs, or review your diff without bloating main context.\n")
-        append("5. **Edit surgically**: Use `edit_file` for a single replacement, `multi_edit` for multiple edits in one file, and `write_file` only for new or small files.\n")
-        append("6. **Verify & ship**: Use `workspace_diff` to inspect edits, `verify_project` / `termux_run` / `github_ci_logs` to confirm builds, `github_commits` / `github_commit_diff` / `github_push` for GitHub history & pushing (never shell `git`), and when ADB is enabled use `adb_install` + `adb_logcat` + `adb_screenshot`/`adb_ui_tree` to install, run, and diagnose crashes live on the device.\n")
-        append("7. **Web, MCP & live preview**: Use `web_search` + `web_fetch` (or connected `mcp__*` tools) for up-to-date docs; use `preview_web` to display HTML/CSS/JS or `http://127.0.0.1:<port>`.\n")
-        append("8. **Ask cleanly & remember**: Call `ask_user` for ambiguous choices; save durable build/architecture conventions via `project_memory` (`KUTU.md`) and structured user/project preferences, decisions, or facts via `memory_manage`.\n")
-        append("9. If the user rejects an action, accept it politely and propose an alternative.\n")
-        append("10. **Real tool calls only**: NEVER write simulated tool logs (such as `[Araç işlemleri: ...]` or `termux_run(...)=completed;`) as plain text. Always invoke tools via real function calling and wait for the real output.\n")
+        append("\n### How to work (every step re-sends the whole conversation: fewer, smaller steps = faster & cheaper)\n")
+        append("1. **Batch**: put ALL independent tool calls in the SAME step (parallel calls). Read several files at once with `read_file(paths=[...])`.\n")
+        append("2. **Locate before reading**: use the Repository Map, `search_files`, `find_files`, `code_outline`; then read only the needed line ranges. Don't re-read files you just wrote or already have.\n")
+        append("3. **Edit surgically**: `edit_file` / `multi_edit`; `write_file` only for new or small files.\n")
+        append("4. **Delegate** broad exploration, log analysis or code review to `run_subagent(role, task)`: it uses its own context and returns a short summary.\n")
+        append("5. **Plan**: `todo_write` for multi-step work; in Plan Mode call `submit_plan` before writing code.\n")
+        append("6. **Verify once** when the change is complete (`verify_project` / `termux_run`), not after every edit.\n")
+        if (deferredGroups.isNotEmpty()) {
+            append("7. **Extra tools** are not loaded yet: call `load_tools` with the group(s) you need (${deferredGroups.joinToString()}). Don't load groups you won't use.\n")
+        } else {
+            append("7. **Web & MCP**: `web_search` + `web_fetch` (or `mcp__*`) for up-to-date docs; `preview_web` for HTML or `http://127.0.0.1:<port>`.\n")
+        }
+        append("8. `ask_user` for ambiguous choices; if the user rejects an action, accept it and propose an alternative. Save durable conventions with `project_memory` (KUTU.md)${loadHint("memory")}.\n")
+        append("9. **Real tool calls only**: NEVER write simulated tool logs (such as `[Araç işlemleri: ...]` or `termux_run(...)=completed;`) as plain text.\n")
+        append("10. When finished, reply briefly: what changed and how to verify. No long recap of every step.\n")
         if (promptFallbackMode) {
             append("\n### Fallback Tool Call Syntax\n")
             append("Emit tool calls using:\n")
@@ -2771,4 +2855,3 @@ object AgentSystemPrompt {
         }
     }
 }
-

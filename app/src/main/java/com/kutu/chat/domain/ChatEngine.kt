@@ -674,8 +674,7 @@ class ChatEngine(
         var currentStep = 1
         var lastUi = 0L
         var lastDb = 0L
-        var promptTokensUsed = 0L
-        var completionTokensUsed = 0L
+        val meter = com.kutu.chat.domain.agent.TokenMeter()
 
         fun combinedText(): String = when {
             fullText.isEmpty() -> liveStepText
@@ -702,7 +701,7 @@ class ChatEngine(
                     pendingQuestion = pendingQuestion,
                     pendingPlan = pendingPlan,
                     agentStep = currentStep,
-                    tokensUsed = promptTokensUsed + completionTokensUsed,
+                    tokensUsed = meter.total,
                     agentMaxSteps = if (unlimitedSteps) 0 else maxSteps,
                 ))
             }
@@ -801,10 +800,32 @@ class ChatEngine(
                         hasGitHub = gitLink != null,
                         mcpTools = discoveredMcpTools,
                         liveSettings = liveSettings,
+                        meter = meter,
                     )
                 },
             )
             var usePromptFallback = false
+            var sendStreamOptions = true
+
+            // Temel araçlar her istekte; GitHub/ADB/web/MCP gibi gruplar model `load_tools` ile isteyince eklenir.
+            val allToolDefs = AgentTools.definitions(
+                includeShell = hasShell,
+                includeGitHub = gitLink != null,
+                includeTermux = hasTermux,
+                includeAdb = hasAdb,
+                includePlanTool = true,
+                includeSubagent = true,
+                mcpTools = discoveredMcpTools,
+            )
+            val deferrableGroups: List<String> = if (liveSettings.agentLazyTools) {
+                allToolDefs.mapNotNull { AgentTools.groupOf(it.function.name) }.distinct()
+            } else emptyList()
+            val loadedGroups = LinkedHashSet<String>()
+            fun activeToolDefs(): List<com.kutu.chat.data.api.ToolDefinition> {
+                val pending = deferrableGroups.filter { it !in loadedGroups }
+                val core = allToolDefs.filter { d -> AgentTools.groupOf(d.function.name).let { it == null || it !in pending } }
+                return if (pending.isEmpty()) core else core + AgentTools.loadToolsDefinition(pending)
+            }
 
             fun buildConversationSystem(promptFallback: Boolean): ChatMessageDto {
                 val baseSys = baseContext.firstOrNull { it.role == "system" }?.content.orEmpty()
@@ -824,8 +845,11 @@ class ChatEngine(
                     skillsIndex = skillsIndex,
                     planMode = planModeActive,
                     mcpServerNames = connectedMcpNames,
+                    deferredGroups = if (promptFallback) emptyList() else deferrableGroups,
                 )
-                return ChatMessageDto("system", baseSys + agentAppendix + mentionedFilesContext)
+                // Dakikalı saat her turda sistem mesajını değiştirip sağlayıcı önbelleğini bozar; ajan için tarih yeterli.
+                val stableBase = baseSys.replace(Regex("""(Şu anki tarih ve saat: \d{4}-\d{2}-\d{2}) \d{2}:\d{2}"""), "$1")
+                return ChatMessageDto("system", stableBase + agentAppendix + mentionedFilesContext)
             }
 
             val conversation = ArrayList<ChatMessageDto>().apply {
@@ -833,33 +857,33 @@ class ChatEngine(
                 addAll(baseContext.filter { it.role != "system" })
             }
 
-            val toolDefs = AgentTools.definitions(
-                includeShell = hasShell,
-                includeGitHub = gitLink != null,
-                includeTermux = hasTermux,
-                includeAdb = hasAdb,
-                includePlanTool = true,
-                includeSubagent = true,
-                mcpTools = discoveredMcpTools,
-            )
+            var toolDefs = activeToolDefs()
             // Kodlama ajanı araç çağrılarında düşük sıcaklık kullanmak JSON ve örnekleme çökmesini (anlamsız metni) önler.
             val agentTemperature = settings.temperature.coerceAtMost(0.3f)
             var simulatedToolRetries = 0
             class SimulatedToolLogException : RuntimeException()
-            val knownToolNames: Set<String> = toolDefs.map { it.function.name }.toSet() + AgentTools.SUBMIT_PLAN
+            val knownToolNames: Set<String> = allToolDefs.map { it.function.name }.toSet() + AgentTools.SUBMIT_PLAN + AgentTools.LOAD_TOOLS
             val loopDetector = com.kutu.chat.domain.agent.ToolCallRepair.LoopDetector(threshold = 3)
             var truncatedToolArgs = false
 
             // Her adım konuşmanın tamamını + araç tanımlarını yeniden gönderir; bağlamı bütçede tutmazsak
             // toplam token adım sayısının karesiyle büyür (birkaç dakikalık bir görevde milyonlarca token).
             val protectedPrefix = conversation.size
-            val toolDefsChars = runCatching { NvidiaApi.JSON.encodeToString(kotlinx.serialization.builtins.ListSerializer(com.kutu.chat.data.api.ToolDefinition.serializer()), toolDefs).length }.getOrDefault(toolDefs.size * 450)
+            fun defsChars(defs: List<com.kutu.chat.data.api.ToolDefinition>) = runCatching {
+                NvidiaApi.JSON.encodeToString(kotlinx.serialization.builtins.ListSerializer(com.kutu.chat.data.api.ToolDefinition.serializer()), defs).length
+            }.getOrDefault(defs.size * 450)
+            var toolDefsChars = defsChars(toolDefs)
             val agentBudget = settings.agentContextTokens.takeIf { it > 0 } ?: Int.MAX_VALUE / 4
 
             for (step in 1..maxSteps) {
                 currentStep = step
                 liveStepText = ""
                 liveStepReasoning = ""
+                val wantedDefs = activeToolDefs()
+                if (wantedDefs.size != toolDefs.size) {
+                    toolDefs = wantedDefs
+                    toolDefsChars = defsChars(toolDefs)
+                }
                 if (step > 1) {
                     com.kutu.chat.domain.agent.AgentContextManager.fit(
                         conversation,
@@ -895,6 +919,7 @@ class ChatEngine(
                             maxCompletionTokens = settings.maxTokens.takeIf { completionTokens },
                             tools = if (usePromptFallback) null else toolDefs,
                             toolChoice = if (usePromptFallback) null else "auto",
+                            streamOptions = if (sendStreamOptions) com.kutu.chat.data.api.StreamOptions() else null,
                         )
                         var reportedUsage: com.kutu.chat.data.api.Usage? = null
                         try {
@@ -952,17 +977,14 @@ class ChatEngine(
                         }
                         } finally {
                             // Başarısız/yeniden denenen istekler de faturalanır; sağlayıcı bildirmediyse tahmin et.
-                            val u = reportedUsage
-                            if (u != null) {
-                                promptTokensUsed += u.promptTokens
-                                completionTokensUsed += u.completionTokens
-                            } else {
-                                promptTokensUsed += com.kutu.chat.domain.agent.AgentContextManager.estimateTokens(
+                            val gotOutput = stepTextBuf.isNotEmpty() || stepReasonBuf.isNotEmpty() || callAccumulators.isNotEmpty()
+                            if (reportedUsage != null || gotOutput) meter.add(
+                                reportedUsage,
+                                com.kutu.chat.domain.agent.AgentContextManager.estimateTokens(
                                     conversation, if (usePromptFallback) 0 else toolDefsChars,
-                                )
-                                completionTokensUsed += (stepTextBuf.length + stepReasonBuf.length +
-                                    callAccumulators.values.sumOf { it.arguments.length }) / 3
-                            }
+                                ),
+                                (stepTextBuf.length + stepReasonBuf.length + callAccumulators.values.sumOf { it.arguments.length }) / 3,
+                            )
                         }
                         break
                     } catch (_: SimulatedToolLogException) {
@@ -996,6 +1018,9 @@ class ChatEngine(
                         }
                         if (e.code == 400 && sendTemperature && "temperature" in msg) {
                             sendTemperature = false; continue
+                        }
+                        if (e.code in setOf(400, 422) && sendStreamOptions && ("stream_options" in msg || "include_usage" in msg)) {
+                            sendStreamOptions = false; continue
                         }
                         if (e.code in setOf(400, 422) && !usePromptFallback && ("tool" in msg || "function" in msg || "unsupported" in msg)) {
                             usePromptFallback = true
@@ -1125,6 +1150,42 @@ class ChatEngine(
 
                 for (call in calls) {
                     val tStart = System.currentTimeMillis()
+                    // Yüklenmemiş bir gruptaki aracı doğrudan çağırdıysa grubu otomatik yükle (yürütücü tüm araçları tanır).
+                    AgentTools.groupOf(call.function.name)?.let { g -> if (g in deferrableGroups) loadedGroups.add(g) }
+                    if (call.function.name == AgentTools.LOAD_TOOLS) {
+                        val argsObj = runCatching { NvidiaApi.JSON.parseToJsonElement(call.function.arguments.ifBlank { "{}" }) as? JsonObject }.getOrNull()
+                        val requested = when (val g = argsObj?.get("groups") ?: argsObj?.get("group")) {
+                            is JsonArray -> g.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                            is JsonPrimitive -> g.contentOrNull.orEmpty().split(',')
+                            else -> emptyList()
+                        }.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                        val valid = requested.filter { it in deferrableGroups }
+                        loadedGroups.addAll(valid)
+                        val newNames = allToolDefs.map { it.function.name }.filter { AgentTools.groupOf(it) in valid }
+                        val out = if (valid.isEmpty()) {
+                            "No such tool group: ${requested.joinToString()}. Available: ${deferrableGroups.joinToString()}."
+                        } else {
+                            "Loaded ${valid.joinToString()}. These tools are available now: ${newNames.joinToString()}."
+                        }
+                        toolRecords.add(
+                            AgentToolRecord(
+                                id = call.id,
+                                name = AgentTools.LOAD_TOOLS,
+                                summary = (valid.ifEmpty { requested }).joinToString(),
+                                argumentsJson = call.function.arguments,
+                                status = if (valid.isEmpty()) ToolStatus.ERROR else ToolStatus.COMPLETED,
+                                output = out,
+                                durationMs = System.currentTimeMillis() - tStart,
+                            ),
+                        )
+                        if (nativeCalls.isNotEmpty()) {
+                            conversation.add(ChatMessageDto(role = "tool", content = out, toolCallId = call.id, name = call.function.name))
+                        } else {
+                            conversation.add(ChatMessageDto(role = "user", content = PromptToolProtocol.formatToolResult(call, out)))
+                        }
+                        publish()
+                        continue
+                    }
                     if (call.function.name == AgentTools.SUBMIT_PLAN) {
                         val planData = parsePlanData(call.function.arguments)
                         val recordIdx = toolRecords.size
@@ -1402,8 +1463,10 @@ class ChatEngine(
             durationMs = System.currentTimeMillis() - startedAt,
             firstTokenMs = firstTokenMs,
             toolEvents = AgentToolEvents.encode(toolRecords),
-            promptTokens = promptTokensUsed,
-            completionTokens = completionTokensUsed,
+            promptTokens = meter.prompt,
+            completionTokens = meter.completion,
+            cachedTokens = meter.cached,
+            cost = meter.cost,
         )
         finish(chatId, current, finalText, finalReasoning, failure)
         _generations.update { it - chatId }
@@ -1627,10 +1690,11 @@ class ChatEngine(
         hasGitHub: Boolean,
         mcpTools: List<McpRemoteTool>,
         liveSettings: com.kutu.chat.data.AppSettings,
+        meter: com.kutu.chat.domain.agent.TokenMeter? = null,
     ): String {
         val bgRef = liveSettings.memoryRef
         val chosenRef = if (
-            useBackgroundModel &&
+            (useBackgroundModel || liveSettings.subagentUseBackgroundModel) &&
             bgRef.model.isNotBlank() &&
             bgRef.key !in liveSettings.unavailableModels &&
             liveSettings.forProvider(bgRef.provider).apiKey.isNotBlank()
@@ -1692,7 +1756,12 @@ class ChatEngine(
 
         val maxSubSteps = 10
         var finalReport = ""
+        var subStreamOptions = true
+        val subDefsChars = subTools.size * 450
         for (step in 1..maxSubSteps) {
+            if (step > 1) {
+                com.kutu.chat.domain.agent.AgentContextManager.fit(conv, protectedPrefix = 2, budgetTokens = 24_000, toolDefsChars = subDefsChars)
+            }
             val textBuf = StringBuilder()
             val callAccs = LinkedHashMap<Int, ToolCallAccumulator>()
             val req = ChatRequest(
@@ -1704,13 +1773,30 @@ class ChatEngine(
                 maxCompletionTokens = minOf(subSettings.maxTokens, 4096).takeIf { completionTokens },
                 tools = subTools,
                 toolChoice = "auto",
+                streamOptions = if (subStreamOptions) com.kutu.chat.data.api.StreamOptions() else null,
             )
-            api.streamChat(subSettings, req).collect { ev ->
-                if (ev is StreamEvent.Chunk) {
-                    if (ev.content.isNotEmpty()) textBuf.append(ev.content)
-                    for (d in ev.toolCallDeltas) accumulateToolDelta(callAccs, d)
+            var usage: com.kutu.chat.data.api.Usage? = null
+            try {
+                api.streamChat(subSettings, req).collect { ev ->
+                    if (ev is StreamEvent.Chunk) {
+                        ev.usage?.let { usage = it }
+                        if (ev.content.isNotEmpty()) textBuf.append(ev.content)
+                        for (d in ev.toolCallDeltas) accumulateToolDelta(callAccs, d)
+                    }
                 }
+            } catch (e: ApiException) {
+                val m = e.message.orEmpty()
+                if (subStreamOptions && e.code in setOf(400, 422) && ("stream_options" in m || "include_usage" in m)) {
+                    subStreamOptions = false
+                    continue
+                }
+                throw e
             }
+            meter?.add(
+                usage,
+                com.kutu.chat.domain.agent.AgentContextManager.estimateTokens(conv, subDefsChars),
+                (textBuf.length + callAccs.values.sumOf { it.arguments.length }) / 3,
+            )
             val stepText = textBuf.toString().trim()
             val calls = callAccs.entries.sortedBy { it.key }.mapIndexedNotNull { idx, (_, acc) ->
                 val fn = com.kutu.chat.domain.agent.ToolCallRepair.normalizeToolName(acc.name.toString(), subTools.map { it.function.name })

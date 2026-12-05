@@ -109,6 +109,17 @@ class CodingAgentToolsTest {
         assertTrue(rRes.ok)
         assertTrue(rRes.modelOutput.contains("1 | fun greet()"))
 
+        // Tek çağrıda birden çok dosya (ve satır aralığı) okuma
+        backend.writeFile("src/B.kt", "val b = 1\nval c = 2\n")
+        val mPrep = exec.prepare("c2b", AgentTools.READ_FILE, """{"paths":["src/App.kt","src/B.kt:2-2","yok.kt"]}""")
+        assertFalse(mPrep.mutating)
+        val mRes = exec.execute(mPrep)
+        assertTrue(mRes.ok)
+        assertTrue(mRes.modelOutput.contains("# src/App.kt"))
+        assertTrue(mRes.modelOutput.contains("2 | val c = 2"))
+        assertFalse(mRes.modelOutput.contains("val b = 1"))
+        assertTrue(mRes.modelOutput.contains("yok.kt"))
+
         // Edit file
         val ePrep = exec.prepare("c3", AgentTools.EDIT_FILE, """{"path":"src/App.kt","old_text":"\"old\"","new_text":"\"new\""}""")
         assertEquals(1, ePrep.addedLines)

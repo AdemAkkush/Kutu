@@ -22,6 +22,14 @@ sağlayıcısını/modelini hatırlar.
 - `max_tokens` yerine `max_completion_tokens` isteyen ya da `temperature` kabul etmeyen modellerde istek otomatik onarılıp yinelenir.
 - Yerel sunuculara (`http://192.168.…`) bağlanabilmek için uygulamada şifresiz HTTP'ye izin verilir; hazır sağlayıcıların hepsi HTTPS'tir.
 
+### Token tasarrufu 2 (1.5)
+
+- **Önbellek dostu bağlam:** bütçe dolana kadar konuşmaya hiç dokunulmaz (yalnızca eklenir), dolunca tek seferde bütçenin yarısına sıkıştırılır. Böylece OpenRouter/DeepSeek/OpenAI önbelleği her adımda isteğin büyük kısmını ucuza sayar. Ajan sistem mesajındaki dakikalı saat kaldırıldı (önbelleği her turda bozuyordu).
+- **Araçlar gerektikçe yüklenir:** her istekte 52 yerine 20 temel araç gider (araç tanımları ~8K → ~3K token). GitHub, ADB, arka plan süreçleri, web, beceriler, hafıza ve MCP grupları model `load_tools` ile isteyince (ya da doğrudan çağırınca) eklenir.
+- **Daha az adım:** `read_file(paths=[...])` ile tek çağrıda birden çok dosya; sistem talimatı paralel çağrıları, önce aramayı, cerrahi düzenlemeyi ve doğrulamayı sona bırakmayı öğretir; daha kısa.
+- **Alt ajanlar:** kendi bağlam bütçeleriyle (24K) çalışır, istenirse arka plan modeliyle; harcamaları tur toplamına eklenir.
+- **Görünürlük:** akışta `stream_options.include_usage` istenir (desteklemeyen sağlayıcıda kendiliğinden kapanır); tur özetinde toplam token, önbellek isabet oranı ve OpenRouter maliyeti görünür.
+
 ### Token tasarrufu (1.4)
 
 - **Neden çok token harcanıyordu?** Ajan her adımda konuşmanın *tamamını* (sistem talimatı + ~50 araç tanımı ≈ 10K token + o ana kadarki tüm araç çıktıları ve yazılan dosya içerikleri) yeniden gönderir. Toplam harcama adım sayısının karesiyle büyür: 40–50 adımlık bir görev kolayca milyonlarca token eder. Hafıza (en fazla 6000 karakter) asıl neden değildir.

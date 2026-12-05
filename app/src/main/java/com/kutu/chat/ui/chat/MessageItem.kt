@@ -270,7 +270,7 @@ fun AssistantMessage(
                 }
             }
             if (!streaming && toolEvents.isNotEmpty()) {
-                AgentTurnSummaryPill(toolEvents, message.promptTokens + message.completionTokens)
+                AgentTurnSummaryPill(toolEvents, message.promptTokens + message.completionTokens, message.promptTokens, message.cachedTokens, message.cost)
             }
             if (!streaming && message.durationMs > 0) {
                 Text(
@@ -387,7 +387,13 @@ fun AssistantMessage(
 }
 
 @Composable
-private fun AgentTurnSummaryPill(events: List<AgentToolRecord>, tokens: Long = 0) {
+private fun AgentTurnSummaryPill(
+    events: List<AgentToolRecord>,
+    tokens: Long = 0,
+    promptTokens: Long = 0,
+    cachedTokens: Long = 0,
+    cost: Double = 0.0,
+) {
     val totalAdded = remember(events) { events.sumOf { it.addedLines } }
     val totalRemoved = remember(events) { events.sumOf { it.removedLines } }
     val label = buildString {
@@ -396,6 +402,8 @@ private fun AgentTurnSummaryPill(events: List<AgentToolRecord>, tokens: Long = 0
             append(" · +$totalAdded -$totalRemoved")
         }
         if (tokens > 0) append(" · ${formatTokens(tokens)} token")
+        if (cachedTokens > 0 && promptTokens > 0) append(" · %${cachedTokens * 100 / promptTokens} önbellek")
+        if (cost > 0) append(" · $" + String.format(java.util.Locale.US, if (cost < 0.01) "%.4f" else "%.2f", cost))
     }
     Surface(
         shape = RoundedCornerShape(6.dp),

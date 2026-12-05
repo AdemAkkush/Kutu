@@ -630,6 +630,13 @@ private fun AgentSubPage(settings: AppSettings, vm: SettingsViewModel) {
                 FilterChip(selected = settings.agentContextTokens == value, onClick = { vm.update { it.copy(agentContextTokens = value) } }, label = { Text(label) })
             }
         }
+        ToggleRow("Ek araçları gerektikçe yükle (GitHub, ADB, web, MCP…)", settings.agentLazyTools) { v ->
+            vm.update { it.copy(agentLazyTools = v) }
+        }
+        ToggleRow(
+            "Alt ajanlarda arka plan modelini kullan" + if (settings.memoryRef.model.isBlank()) " (arka plan modeli seçilmedi)" else "",
+            settings.subagentUseBackgroundModel,
+        ) { v -> vm.update { it.copy(subagentUseBackgroundModel = v) } }
     }
 
     SettingsCard("Otomatik Doğrulama (Auto-Verify)", Icons.Default.Tune) {

@@ -185,7 +185,12 @@ data class ChatRequest(
     @SerialName("max_completion_tokens") val maxCompletionTokens: Int? = null,
     val tools: List<ToolDefinition>? = null,
     @SerialName("tool_choice") val toolChoice: String? = null,
+    /** Akışın son parçasında token kullanımını iste (OpenAI uyumlu; desteklemeyen sağlayıcıda kapatılır). */
+    @SerialName("stream_options") val streamOptions: StreamOptions? = null,
 )
+
+@Serializable
+data class StreamOptions(@SerialName("include_usage") val includeUsage: Boolean = true)
 
 @Serializable
 data class StreamChunk(val choices: List<StreamChoice> = emptyList(), val usage: Usage? = null)
@@ -195,7 +200,18 @@ data class StreamChunk(val choices: List<StreamChoice> = emptyList(), val usage:
 data class Usage(
     @SerialName("prompt_tokens") val promptTokens: Long = 0,
     @SerialName("completion_tokens") val completionTokens: Long = 0,
-)
+    /** OpenAI/OpenRouter: önbellekten okunan giriş tokenı. */
+    @SerialName("prompt_tokens_details") val promptDetails: PromptTokensDetails? = null,
+    /** DeepSeek doğrudan API: önbellek isabeti. */
+    @SerialName("prompt_cache_hit_tokens") val cacheHitTokens: Long = 0,
+    /** OpenRouter: isteğin kredi (USD) maliyeti. */
+    val cost: Double = 0.0,
+) {
+    val cachedTokens: Long get() = maxOf(promptDetails?.cachedTokens ?: 0, cacheHitTokens)
+}
+
+@Serializable
+data class PromptTokensDetails(@SerialName("cached_tokens") val cachedTokens: Long = 0)
 
 @Serializable
 data class StreamChoice(
