@@ -100,6 +100,8 @@ fun ModelPickerSheet(
     onRefresh: (String) -> Unit,
     onAddProvider: () -> Unit,
     onDismiss: () -> Unit,
+    /** Qwen4 sekmesi seçiliyken sağlayıcı çiplerinin altında gösterilen başlat/durdur paneli. */
+    qwen4Panel: (@Composable () -> Unit)? = null,
 ) {
     var query by remember { mutableStateOf("") }
     var showAll by remember { mutableStateOf(false) }
@@ -169,6 +171,7 @@ fun ModelPickerSheet(
                 }
                 FilterChip(selected = false, onClick = onAddProvider, label = { Text("＋ Sağlayıcı ekle") })
             }
+            if (provider == Providers.QWEN4 && qwen4Panel != null) qwen4Panel()
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },

@@ -65,6 +65,8 @@ data class AppSettings(
     val providerKeys: Map<String, String> = emptyMap(),
     /** "Özel / yerel sunucu" sağlayıcısının adresi. */
     val customBaseUrl: String = "",
+    /** Qwen4 aracısının adresi (örn. http://100.64.0.5:8091); anahtar [providerKeys]["qwen4"]. */
+    val qwen4Url: String = "",
     /** Varsayılan sohbet ve arka plan modellerinin sağlayıcıları. */
     val defaultProvider: String = Providers.NVIDIA,
     val memoryProvider: String = Providers.NVIDIA,
@@ -112,13 +114,18 @@ data class AppSettings(
     fun baseUrlFor(provider: String): String = when (provider) {
         Providers.NVIDIA -> baseUrl
         Providers.CUSTOM -> customBaseUrl
+        Providers.QWEN4 -> com.kutu.chat.data.api.Qwen4Control.apiBase(qwen4Url)
         else -> Providers.byId(provider)?.baseUrl.orEmpty()
     }
 
     /** Kullanılabilir (anahtarı / adresi girilmiş) sağlayıcılar, tanım sırasıyla. */
     val configuredProviders: List<String>
         get() = Providers.presets.map { it.id }.filter {
-            if (it == Providers.CUSTOM) customBaseUrl.isNotBlank() else keyFor(it).isNotBlank()
+            when (it) {
+                Providers.CUSTOM -> customBaseUrl.isNotBlank()
+                Providers.QWEN4 -> qwen4Url.isNotBlank() && keyFor(it).isNotBlank()
+                else -> keyFor(it).isNotBlank()
+            }
         }
 
     /** Aynı ayarlar, ama [apiKey]/[baseUrl] seçilen sağlayıcınınkiyle değiştirilmiş (API istemcisi bunları okur). */
@@ -214,6 +221,7 @@ class SettingsStore(private val context: Context) {
             providerKeys = Providers.presets.map { it.id }.filter { it != Providers.NVIDIA }
                 .associateWith { readProviderKey(it) }.filterValues { it.isNotBlank() },
             customBaseUrl = prefs.getString("customBaseUrl", "") ?: "",
+            qwen4Url = prefs.getString("qwen4Url", "") ?: "",
             defaultProvider = prefs.getString("defaultProvider", d.defaultProvider) ?: d.defaultProvider,
             memoryProvider = prefs.getString("memoryProvider", d.memoryProvider) ?: d.memoryProvider,
             dynamicColor = prefs.getBoolean("dynamicColor", d.dynamicColor),
@@ -246,6 +254,7 @@ class SettingsStore(private val context: Context) {
         writeProviderKeys(s.providerKeys)
         prefs.edit()
             .putString("customBaseUrl", s.customBaseUrl)
+            .putString("qwen4Url", s.qwen4Url)
             .putString("defaultProvider", s.defaultProvider)
             .putString("memoryProvider", s.memoryProvider)
             .putBoolean("dynamicColor", s.dynamicColor)

@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
@@ -217,6 +218,7 @@ fun AssistantMessage(
     workspaceDir: java.io.File? = null,
     onOpenSettings: (() -> Unit)? = null,
     onCompact: (() -> Unit)? = null,
+    onStartQwen4: (() -> Unit)? = null,
 ) {
     val versionCount = remember(message.versions) { Versions.count(message) }
     var overflow by remember { mutableStateOf(false) }
@@ -343,6 +345,7 @@ fun AssistantMessage(
                 onPickModel = onPickModel,
                 onOpenSettings = onOpenSettings,
                 onCompact = onCompact,
+                onStartQwen4 = onStartQwen4,
             )
         }
 
@@ -598,6 +601,7 @@ private fun MessageErrorCard(
     onPickModel: () -> Unit,
     onOpenSettings: (() -> Unit)? = null,
     onCompact: (() -> Unit)? = null,
+    onStartQwen4: (() -> Unit)? = null,
 ) {
     val info = remember(error, hasPartialContent) { ErrorClassifier.classify(error, hasPartialContent) }
     val dark = LocalDarkTheme.current
@@ -623,6 +627,7 @@ private fun MessageErrorCard(
         ErrorKind.TERMUX -> Icons.Default.Terminal
         ErrorKind.ADB -> Icons.Default.PhoneAndroid
         ErrorKind.TOOL_LOOP -> Icons.Default.Build
+        ErrorKind.QWEN4_OFF -> Icons.Default.PowerSettingsNew
         else -> Icons.Default.ErrorOutline
     }
 
@@ -644,8 +649,10 @@ private fun MessageErrorCard(
             ErrorAction.PICK_MODEL -> Triple("Model değiştir", onPickModel, true)
             ErrorAction.OPEN_SETTINGS -> Triple("Ayarları aç", onOpenSettings ?: {}, onOpenSettings != null)
             ErrorAction.COMPACT -> Triple("Sohbeti sıkıştır", onCompact ?: {}, onCompact != null)
+            ErrorAction.START_QWEN4 -> Triple("Başlat ve tekrar dene", onStartQwen4 ?: {}, onStartQwen4 != null)
         }
-        if ((action == ErrorAction.OPEN_SETTINGS && onOpenSettings == null) || (action == ErrorAction.COMPACT && onCompact == null)) return
+        if ((action == ErrorAction.OPEN_SETTINGS && onOpenSettings == null) || (action == ErrorAction.COMPACT && onCompact == null) ||
+            (action == ErrorAction.START_QWEN4 && onStartQwen4 == null)) return
         val pad = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
         if (primary) {
             Button(onClick = handler, enabled = enabled, contentPadding = pad) {

@@ -1479,6 +1479,10 @@ private fun SettingsNavRow(
 /** Bir sağlayıcının anahtarını (ve özel sunucu için adresini) düzenler; bağlantıyı sınar. */
 @Composable
 private fun ProviderDialog(id: String, vm: SettingsViewModel, onDismiss: () -> Unit) {
+    if (id == Providers.QWEN4) {
+        Qwen4ProviderDialog(vm, onDismiss)
+        return
+    }
     val def = Providers.byId(id) ?: return
     val settings by vm.settings.collectAsStateWithLifecycle()
     val modelsState by vm.modelsState.collectAsStateWithLifecycle()
@@ -1547,6 +1551,111 @@ private fun ProviderDialog(id: String, vm: SettingsViewModel, onDismiss: () -> U
         dismissButton = {
             if (key.isNotBlank() || (id == Providers.CUSTOM && settings.customBaseUrl.isNotBlank())) {
                 TextButton(onClick = { setKey(""); if (id == Providers.CUSTOM) vm.update { it.copy(customBaseUrl = "") }; onDismiss() }) { Text("Kaldır") }
+            }
+        },
+    )
+}
+
+/** Qwen4 (ev bilgisayarı): adres + anahtar, adım adım bağlantı sınaması, başlat/durdur ve otomatik kapanma. */
+@Composable
+private fun Qwen4ProviderDialog(vm: SettingsViewModel, onDismiss: () -> Unit) {
+    val def = Providers.byId(Providers.QWEN4) ?: return
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val qwen4 by vm.qwen4.collectAsStateWithLifecycle()
+    var showKey by remember { mutableStateOf(false) }
+    val key = settings.keyFor(Providers.QWEN4)
+    val configured = Providers.QWEN4 in settings.configuredProviders
+    val root = remember(settings.qwen4Url) { runCatching { com.kutu.chat.data.api.Qwen4Control.root(settings.qwen4Url) }.getOrNull() }
+    LaunchedEffect(configured, settings.qwen4Url, key) { if (configured) vm.pollQwen4() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { ProviderDot(def.id, 12.dp); Text(def.name) } },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(def.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    "Bilgisayarda 'qwen4 ag' komutu adresleri ve anahtarı yazar. Dışarıdayken Tailscale adresini (100.x.x.x), " +
+                        "evdeyken Wi-Fi adresini de kullanabilirsiniz. Port yazılmazsa 8091 kabul edilir.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = settings.qwen4Url,
+                    onValueChange = { v -> vm.qwen4Diag = null; vm.update { it.copy(qwen4Url = v.trim()) } },
+                    label = { Text("Bilgisayarın adresi") },
+                    placeholder = { Text("100.64.0.5") },
+                    supportingText = { if (root != null && root != settings.qwen4Url) Text("→ $root") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = key,
+                    onValueChange = { v ->
+                        vm.qwen4Diag = null
+                        vm.update { val t = v.trim(); it.copy(providerKeys = if (t.isBlank()) it.providerKeys - Providers.QWEN4 else it.providerKeys + (Providers.QWEN4 to t)) }
+                    },
+                    label = { Text("API anahtarı (qwen4 ag anahtar)") },
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = "Göster/gizle")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(onClick = vm::testQwen4, enabled = settings.qwen4Url.isNotBlank() && !vm.qwen4Testing) {
+                    Text(if (vm.qwen4Testing) "Sınanıyor…" else "Bağlantıyı sına")
+                }
+                vm.qwen4Diag?.let { steps ->
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        steps.forEach { step ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    when (step.ok) { true -> "✓"; false -> "✗"; null -> "–" },
+                                    color = when (step.ok) {
+                                        true -> MaterialTheme.colorScheme.primary
+                                        false -> MaterialTheme.colorScheme.error
+                                        null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(step.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                                        color = if (step.ok == null) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified)
+                                    if (step.detail.isNotBlank()) {
+                                        Text(step.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (configured) {
+                    com.kutu.chat.ui.components.Qwen4ControlPanel(
+                        state = qwen4,
+                        onStart = vm::startQwen4,
+                        onStop = vm::stopQwen4,
+                        onRefresh = vm::refreshQwen4,
+                        onSetIdle = vm::setQwen4Idle,
+                    )
+                    Text(
+                        "Sohbette model olarak 'qwen4' seçin. Model kapalıyken mesaj gönderirseniz başlatmanız önerilir.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Tamam") } },
+        dismissButton = {
+            if (key.isNotBlank() || settings.qwen4Url.isNotBlank()) {
+                TextButton(onClick = {
+                    vm.qwen4Diag = null
+                    vm.update { it.copy(qwen4Url = "", providerKeys = it.providerKeys - Providers.QWEN4) }
+                    onDismiss()
+                }) { Text("Kaldır") }
             }
         },
     )

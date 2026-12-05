@@ -34,6 +34,8 @@ data class ModelRef(val provider: String, val model: String) {
 object Providers {
     const val NVIDIA = "nvidia"
     const val CUSTOM = "custom"
+    /** Ev bilgisayarındaki Qwen4 (`qwen4 ag` aracısı): uygulamadan başlatılıp durdurulabilir. */
+    const val QWEN4 = "qwen4"
 
     val presets: List<ProviderDef> = listOf(
         ProviderDef(NVIDIA, "NVIDIA Build", "https://integrate.api.nvidia.com/v1", "https://build.nvidia.com/settings/api-keys", "nvapi-…", 0xFF76B900,
@@ -51,6 +53,8 @@ object Providers {
         ProviderDef("xai", "xAI", "https://api.x.ai/v1", "https://console.x.ai", "xai-…", 0xFF9AA0A6, "Grok modelleri."),
         ProviderDef("together", "Together AI", "https://api.together.xyz/v1", "https://api.together.ai/settings/api-keys", "…", 0xFF0F6FFF, "Açık kaynak modeller."),
         ProviderDef("cerebras", "Cerebras", "https://api.cerebras.ai/v1", "https://cloud.cerebras.ai", "csk-…", 0xFFF15A29, "Çok hızlı çıkarım; ücretsiz katman."),
+        ProviderDef(QWEN4, "Qwen4 (ev bilgisayarı)", "", "", "q4-…", 0xFFC678DD,
+            "Evdeki bilgisayarınızda çalışan Qwen4. Uygulamadan başlatıp durdurabilirsiniz; dışarıdan Tailscale ile bağlanılır."),
         ProviderDef(CUSTOM, "Özel / yerel sunucu", "", "", "isteğe bağlı", 0xFF8E8E93,
             "OpenAI uyumlu herhangi bir sunucu: Ollama, LM Studio, vLLM, kendi ağ geçidiniz…"),
     )

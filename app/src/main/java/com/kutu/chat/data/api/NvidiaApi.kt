@@ -239,6 +239,8 @@ class NvidiaApi(
         private fun httpError(res: Response): ApiException {
             val raw = runCatching { res.body?.string().orEmpty() }.getOrDefault("")
             val detail = extractErrorMessage(raw)
+            // Qwen4 aracısı: model kapalı/başlatılıyor. Yeniden denemek işe yaramaz; kullanıcı başlatmalı.
+            if (res.code == 503 && "model_kapali" in raw) return ApiException("Qwen4 kapalı (503): $detail", res.code, retriable = false)
             val prefix = when (res.code) {
                 401, 403 -> "Yetkilendirme hatası (${res.code}): API anahtarınızı kontrol edin."
                 404 -> "Model kullanılamıyor (404): kaldırılmış ya da hesabınıza kapalı olabilir. Başka bir model seçin."

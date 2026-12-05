@@ -106,6 +106,11 @@ import com.kutu.chat.ui.ChatViewModel
 import com.kutu.chat.ui.components.AttachmentStrip
 import com.kutu.chat.ui.components.ConfirmDialog
 import com.kutu.chat.ui.components.ModelPickerSheet
+import com.kutu.chat.data.api.Qwen4Phase
+import com.kutu.chat.ui.components.Qwen4ControlPanel
+import com.kutu.chat.ui.components.Qwen4StatusChip
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material3.AlertDialog
 import com.kutu.chat.ui.components.TextInputDialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Spacer
@@ -210,6 +215,11 @@ fun ChatScreen(
     val speaking by vm.speaking.collectAsStateWithLifecycle()
     val speakerError by vm.speakerError.collectAsStateWithLifecycle()
     val speakerPreparing by vm.speakerPreparing.collectAsStateWithLifecycle()
+    val qwen4State by vm.qwen4.collectAsStateWithLifecycle()
+    val usingQwen4 = activeRef.provider == Providers.QWEN4
+    var showQwen4Start by remember { mutableStateOf(false) }
+    // Qwen4 seçiliyken (yalnızca ekran açıkken) ev bilgisayarındaki modelin durumunu yokla.
+    LaunchedEffect(usingQwen4) { if (usingQwen4) vm.pollQwen4() }
 
     LaunchedEffect(activeWorkspace?.uri, vm.workspaceRefreshTick) {
         vm.refreshWorkspaceFiles()
@@ -301,11 +311,22 @@ fun ChatScreen(
 
     // Yanıt arka planda sürerken bildirim gösterilebilmesi için (Android 13+) ilk gönderimde bir kez izin istenir.
     // Reddedilse bile üretim ön plan servisiyle sürer; yalnızca bildirim görünmez.
-    val runSend: () -> Unit = {
+    val runSendNow: () -> Unit = {
         vm.sendWithCommands(
             onFeedback = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
             onOpenSkills = onOpenSkills,
         )
+    }
+    val qwen4Fail: (String) -> Unit = { msg -> scope.launch { snackbar.showSnackbar(msg) } }
+    // Qwen4 kapalıyken gönderilirse önce başlatmayı öner; başlıyorsa hazır olunca gönder.
+    val runSend: () -> Unit = {
+        when {
+            !usingQwen4 || vm.input.isBlank() && vm.pending.isEmpty() -> runSendNow()
+            qwen4State.phase == Qwen4Phase.OFF -> showQwen4Start = true
+            qwen4State.phase == Qwen4Phase.STARTING || qwen4State.phase == Qwen4Phase.STOPPING ->
+                vm.startQwen4Then(onFail = qwen4Fail, then = runSendNow)
+            else -> runSendNow()
+        }
     }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { runSend() }
     val sendMessage: () -> Unit = {
@@ -390,11 +411,12 @@ fun ChatScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             val personaLabel = chat?.persona?.takeIf { it.isNotBlank() } ?: pendingPersona?.label
-                            // Model hapı: dokununca model seçici açılır.
+                            // Model hapı: dokununca model seçici açılır. Qwen4 seçiliyse yanında durum çipi.
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Surface(
                                 shape = CircleShape,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.clip(CircleShape).clickable { pickerMode = PickerMode.SELECT },
+                                modifier = Modifier.weight(1f, fill = false).clip(CircleShape).clickable { pickerMode = PickerMode.SELECT },
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
@@ -412,6 +434,16 @@ fun ChatScreen(
                                     )
                                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Model seç", modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
+                            }
+                            if (usingQwen4) {
+                                Qwen4StatusChip(
+                                    state = qwen4State,
+                                    onStart = vm::startQwen4,
+                                    onStop = vm::stopQwen4,
+                                    onRefresh = vm::refreshQwen4,
+                                    onOpenSettings = onOpenSettings,
+                                )
+                            }
                             }
                         }
                     },
@@ -539,6 +571,7 @@ fun ChatScreen(
                         onPruneAfterMessage = { pruningAfterMessage = it },
                         onUndoFeedback = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
                         onOpenSettings = onOpenSettings,
+                        onStartQwen4 = { vm.startQwen4Then(onFail = qwen4Fail, then = vm::regenerate) },
                     )
                 }
             }
@@ -591,6 +624,27 @@ fun ChatScreen(
                 workspaceFiles = if (activeWorkspace != null) vm.workspaceFiles else emptyList(),
                 onApply = vm::updateInput,
             )
+            if (vm.qwen4Waiting) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Text(
+                            "Qwen4 başlatılıyor… hazır olunca devam edilecek (20–60 sn).",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = vm::cancelQwen4Wait) { Text("Vazgeç") }
+                    }
+                }
+            }
             InputBar(
                 vm = vm,
                 templates = templates.map { it.title to it.text },
@@ -703,6 +757,36 @@ fun ChatScreen(
             onRefresh = vm::refreshModels,
             onAddProvider = { pickerMode = null; onOpenSettings() },
             onDismiss = { pickerMode = null },
+            qwen4Panel = {
+                LaunchedEffect(Unit) { vm.pollQwen4() }
+                Qwen4ControlPanel(
+                    state = qwen4State,
+                    onStart = vm::startQwen4,
+                    onStop = vm::stopQwen4,
+                    onRefresh = vm::refreshQwen4,
+                    modifier = Modifier.padding(bottom = 8.dp),
+                )
+            },
+        )
+    }
+    if (showQwen4Start) {
+        AlertDialog(
+            onDismissRequest = { showQwen4Start = false },
+            icon = { Icon(Icons.Default.PowerSettingsNew, contentDescription = null) },
+            title = { Text("Qwen4 kapalı") },
+            text = {
+                Text(
+                    "Ev bilgisayarındaki model şu an kapalı. Başlatılıp hazır olunca mesajınız gönderilsin mi? " +
+                        "Yükleme 20–60 sn sürer; işiniz bitince üstteki çipten durdurabilirsiniz.",
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showQwen4Start = false
+                    vm.startQwen4Then(onFail = qwen4Fail, then = runSendNow)
+                }) { Text("Başlat ve gönder") }
+            },
+            dismissButton = { TextButton(onClick = { showQwen4Start = false }) { Text("Vazgeç") } },
         )
     }
     if (showRename) {
@@ -1072,6 +1156,7 @@ private fun MessageList(
     onPruneAfterMessage: (Long) -> Unit,
     onUndoFeedback: (String) -> Unit,
     onOpenSettings: () -> Unit = {},
+    onStartQwen4: (() -> Unit)? = null,
 ) {
     val reversed = remember(messages) { messages.asReversed() }
     val listState = rememberLazyListState()
@@ -1192,6 +1277,7 @@ private fun MessageList(
                             workspaceDir = previewWorkspaceDir,
                             onOpenSettings = onOpenSettings,
                             onCompact = { vm.compactCurrentChat(onUndoFeedback) },
+                            onStartQwen4 = onStartQwen4,
                         )
                     }
                 }

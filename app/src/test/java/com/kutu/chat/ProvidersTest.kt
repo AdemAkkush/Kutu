@@ -54,7 +54,8 @@ class ModelRefTest {
 
     @Test fun providerIdsAreUniqueAndUrlsAreHttps() {
         assertEquals(Providers.presets.size, Providers.presets.map { it.id }.toSet().size)
-        Providers.presets.filter { it.id != Providers.CUSTOM }.forEach {
+        // Özel sunucu ve Qwen4 (ev bilgisayarı) adresi kullanıcıdan gelir; yerel ağ/Tailscale için http olabilir.
+        Providers.presets.filter { it.id != Providers.CUSTOM && it.id != Providers.QWEN4 }.forEach {
             assertTrue(it.id, it.baseUrl.startsWith("https://") && !it.baseUrl.endsWith("/"))
         }
     }

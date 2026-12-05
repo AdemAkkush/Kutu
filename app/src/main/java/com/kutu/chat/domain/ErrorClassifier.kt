@@ -20,10 +20,11 @@ enum class ErrorKind {
     TERMUX,
     ADB,
     TOOL_LOOP,
+    QWEN4_OFF,
     UNKNOWN,
 }
 
-enum class ErrorAction { CONTINUE, RETRY, RETRY_AFTER_WAIT, PICK_MODEL, OPEN_SETTINGS, COMPACT }
+enum class ErrorAction { CONTINUE, RETRY, RETRY_AFTER_WAIT, PICK_MODEL, OPEN_SETTINGS, COMPACT, START_QWEN4 }
 
 data class ErrorInfo(
     val kind: ErrorKind,
@@ -48,6 +49,11 @@ object ErrorClassifier {
         fun has(vararg keys: String) = keys.any { it in e }
 
         return when {
+            has("qwen4 kapalı", "model_kapali", "qwen4 başlatılıyor", "qwen4 sunucusuna ulaşılamadı") -> ErrorInfo(
+                ErrorKind.QWEN4_OFF, "Qwen4 kapalı",
+                "Ev bilgisayarındaki model kapalı (ya da boşta kaldığı için kendiliğinden kapandı). Başlatıp yeniden deneyebilirsiniz.",
+                ErrorAction.START_QWEN4, listOf(ErrorAction.PICK_MODEL),
+            )
             has("yarıda kesildi", "durduruldu", "akış tamamlanmadan") -> ErrorInfo(
                 ErrorKind.INTERRUPTED, "Yanıt yarıda kesildi",
                 "Kaldığı yerden sürdürebilir ya da baştan üretebilirsiniz.",

@@ -38,6 +38,7 @@ class AppContainer(val app: Application) {
     val memoryMeta = com.kutu.chat.data.MemoryMetaStore(app)
     val api = NvidiaApi()
     val models = ModelsRepository(api, settings)
+    val qwen4 = com.kutu.chat.data.Qwen4Monitor(settings)
     val attachments = AttachmentStore(app)
     val workspaces = WorkspaceManager(app)
     val checkpoints = CheckpointStore(app)

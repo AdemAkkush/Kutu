@@ -14,6 +14,7 @@ sağlayıcısını/modelini hatırlar.
 | NVIDIA Build | Ücretsiz katman; yapay zekâ seslendirmesi (Riva) de bu anahtarı kullanır. Yetenek etiketleri ve emekli model süzme yalnızca burada katalogdan gelir. |
 | OpenRouter | Tek anahtarla Claude, GPT, Gemini, Llama… |
 | Groq, Google Gemini, OpenAI, Mistral, DeepSeek, xAI, Together AI, Cerebras | Hazır tanımlı adresler. |
+| Qwen4 (ev bilgisayarı) | Evdeki bilgisayarda çalışan yerel model; uygulamadan başlatılıp durdurulur (aşağıya bakın). |
 | Özel / yerel sunucu | Ollama, LM Studio, vLLM vb. için kendi adresiniz (anahtar isteğe bağlı). |
 
 - **Canlı doğrulama yalnızca NVIDIA Build ile yapıldı.** Diğer sağlayıcılar aynı protokolü kullanır ve sahte sunucuyla
@@ -21,6 +22,17 @@ sağlayıcısını/modelini hatırlar.
 - Anthropic'in kendi API'si OpenAI biçiminde olmadığından doğrudan eklenmedi; Claude modellerine **OpenRouter** üzerinden ulaşılır.
 - `max_tokens` yerine `max_completion_tokens` isteyen ya da `temperature` kabul etmeyen modellerde istek otomatik onarılıp yinelenir.
 - Yerel sunuculara (`http://192.168.…`) bağlanabilmek için uygulamada şifresiz HTTP'ye izin verilir; hazır sağlayıcıların hepsi HTTPS'tir.
+
+### Qwen4 — ev bilgisayarındaki yerel model
+
+Ayarlar → **API Sağlayıcıları → Qwen4 (ev bilgisayarı)**: bilgisayarda `qwen4 ag` komutunun yazdığı adres
+(dışarıdan Tailscale `100.x.x.x`, evde Wi-Fi adresi; port yazılmazsa 8091) ve `qwen4 ag anahtar` anahtarı girilir.
+
+- **Başlat / durdur uygulamadan:** sohbet üst çubuğundaki durum çipi (🟢 açık · 🔴 kapalı · 🟡 başlıyor) ve model seçicideki panel. İş bitince *Durdur* GPU'yu boşaltır.
+- **Kapalıyken mesaj gönderilirse** "Başlatılıp gönderilsin mi?" sorulur; model hazır olunca (20–60 sn) mesaj kendiliğinden gider. Yanıt "Qwen4 kapalı" hatası verirse kartta *Başlat ve tekrar dene* çıkar.
+- **Unutursanız kendiliğinden kapanır:** uygulamadan başlatılan model, seçilen süre (varsayılan 15 dk) boyunca istek gelmezse bilgisayar tarafında kapatılır; bilgisayarda elle başlatılana dokunulmaz.
+- **Bağlantıyı sına** sorunu adım adım gösterir: adres → bilgisayara ulaşma (Tailscale/uyku) → anahtar → model → sohbet uç noktası.
+- Bilgisayar tarafı: `~/.local/share/qwen4-ag/proxy.py` (anahtarlı aracı, `/kontrol/*` uç noktaları), `qwen4-ag.service` (açıkken uyku engellenir).
 
 ### Token tasarrufu 2 (1.5)
 

@@ -61,6 +61,33 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
     private val chatDao = c.db.chatDao()
     private val messageDao = c.db.messageDao()
 
+    // ---- Qwen4 (ev bilgisayarı) ----
+    val qwen4: StateFlow<com.kutu.chat.data.Qwen4State> = c.qwen4.state
+    /** Qwen4 başlatılıyor ve hazır olunca bekleyen işlem (mesaj gönderme / yeniden üretme) yapılacak. */
+    var qwen4Waiting by mutableStateOf(false)
+        private set
+    private var qwen4WaitJob: kotlinx.coroutines.Job? = null
+
+    suspend fun pollQwen4() = c.qwen4.poll()
+    fun refreshQwen4() { viewModelScope.launch { c.qwen4.refresh() } }
+    fun startQwen4(uncensored: Boolean = false) { viewModelScope.launch { c.qwen4.start(uncensored) } }
+    fun stopQwen4() { viewModelScope.launch { c.qwen4.stop() } }
+
+    /** Qwen4'ü başlatır, hazır olunca [then]'i çalıştırır; olmazsa [onFail] hata metniyle çağrılır. */
+    fun startQwen4Then(uncensored: Boolean = false, onFail: (String) -> Unit, then: () -> Unit) {
+        qwen4WaitJob?.cancel()
+        qwen4Waiting = true
+        qwen4WaitJob = viewModelScope.launch {
+            val ok = try { c.qwen4.startAndAwait(uncensored) } finally { qwen4Waiting = false }
+            if (ok) then() else onFail(c.qwen4.state.value.error ?: "Qwen4 başlatılamadı.")
+        }
+    }
+
+    fun cancelQwen4Wait() {
+        qwen4WaitJob?.cancel()
+        qwen4Waiting = false
+    }
+
     val workspaces: WorkspaceManager get() = c.workspaces
     val checkpoints: CheckpointStore get() = c.checkpoints
     val github: com.kutu.chat.data.github.GitHubSyncManager get() = c.github
@@ -907,6 +934,32 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     val session: com.kutu.chat.data.UiSessionStore get() = c.session
     val settings: StateFlow<AppSettings> = c.settings.settings
     val modelsState: StateFlow<ModelsState> = c.models.state
+
+    // ---- Qwen4 (ev bilgisayarı) ----
+    val qwen4: StateFlow<com.kutu.chat.data.Qwen4State> = c.qwen4.state
+    var qwen4Diag by mutableStateOf<List<com.kutu.chat.data.api.Qwen4DiagStep>?>(null)
+    var qwen4Testing by mutableStateOf(false)
+
+    suspend fun pollQwen4() = c.qwen4.poll()
+    fun refreshQwen4() { viewModelScope.launch { c.qwen4.refresh() } }
+    fun startQwen4(uncensored: Boolean) { viewModelScope.launch { c.qwen4.start(uncensored) } }
+    fun stopQwen4() { viewModelScope.launch { c.qwen4.stop() } }
+    fun setQwen4Idle(minutes: Int) { viewModelScope.launch { c.qwen4.setIdleMinutes(minutes) } }
+
+    fun testQwen4() {
+        if (qwen4Testing) return
+        qwen4Testing = true
+        qwen4Diag = null
+        viewModelScope.launch {
+            try {
+                val steps = c.qwen4.diagnose()
+                qwen4Diag = steps
+                if (steps.all { it.ok == true }) c.models.refresh(com.kutu.chat.domain.Providers.QWEN4)
+            } finally {
+                qwen4Testing = false
+            }
+        }
+    }
 
     var backupBusy by mutableStateOf(false)
     var backupStatus by mutableStateOf<String?>(null)
