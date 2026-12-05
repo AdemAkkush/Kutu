@@ -188,7 +188,14 @@ data class ChatRequest(
 )
 
 @Serializable
-data class StreamChunk(val choices: List<StreamChoice> = emptyList())
+data class StreamChunk(val choices: List<StreamChoice> = emptyList(), val usage: Usage? = null)
+
+/** OpenAI uyumlu sağlayıcıların (genelde son parçada) bildirdiği token kullanımı. */
+@Serializable
+data class Usage(
+    @SerialName("prompt_tokens") val promptTokens: Long = 0,
+    @SerialName("completion_tokens") val completionTokens: Long = 0,
+)
 
 @Serializable
 data class StreamChoice(
@@ -227,6 +234,8 @@ sealed interface StreamEvent {
         val finish: Boolean = false,
         val toolCallDeltas: List<ToolCallDelta> = emptyList(),
         val finishReason: String? = null,
+        /** Sağlayıcı token kullanımını bildirdiyse (genelde son parça) dolu; aksi halde null. */
+        val usage: Usage? = null,
     ) : StreamEvent
     data object Done : StreamEvent
 }

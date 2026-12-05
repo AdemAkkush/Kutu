@@ -74,6 +74,8 @@ data class AppSettings(
     val agentAutoApproveDefault: Boolean = false,
     /** Kodlama ajanının tek istekte yapabileceği en fazla araç/düşünme adımı (0 = sınırsız, üst koruma 500). */
     val agentMaxSteps: Int = 50,
+    /** Ajan döngüsünde her istekte gönderilen bağlamın token bütçesi (araç tanımları hariç); 0 = sınırsız. */
+    val agentContextTokens: Int = 32_000,
     /** Modelden yanıt/akış bekleme zaman aşımı saniyesi (varsayılan 600 sn = 10 dk; 0 = sınırsız). */
     val responseTimeoutSec: Int = 600,
     /** GitHub Personal Access Token (Android Keystore ile şifreli saklanır). */
@@ -213,6 +215,7 @@ class SettingsStore(private val context: Context) {
             dynamicColor = prefs.getBoolean("dynamicColor", d.dynamicColor),
             agentAutoApproveDefault = prefs.getBoolean("agentAutoApproveDefault", d.agentAutoApproveDefault),
             agentMaxSteps = prefs.getInt("agentMaxSteps", d.agentMaxSteps).let { if (it <= 0) 0 else it.coerceIn(5, 300) },
+            agentContextTokens = prefs.getInt("agentContextTokens", d.agentContextTokens).let { if (it <= 0) 0 else it.coerceIn(8_000, 400_000) },
             responseTimeoutSec = prefs.getInt("responseTimeoutSec", d.responseTimeoutSec).let { if (it <= 0) 0 else it.coerceIn(60, 3600) },
             githubToken = readGithubToken(),
             githubUser = prefs.getString("githubUser", "") ?: "",
@@ -242,6 +245,7 @@ class SettingsStore(private val context: Context) {
             .putBoolean("dynamicColor", s.dynamicColor)
             .putBoolean("agentAutoApproveDefault", s.agentAutoApproveDefault)
             .putInt("agentMaxSteps", s.agentMaxSteps)
+            .putInt("agentContextTokens", s.agentContextTokens)
             .putInt("responseTimeoutSec", s.responseTimeoutSec)
             .putString("githubUser", s.githubUser)
             .putBoolean("termuxEnabled", s.termuxEnabled)

@@ -270,7 +270,7 @@ fun AssistantMessage(
                 }
             }
             if (!streaming && toolEvents.isNotEmpty()) {
-                AgentTurnSummaryPill(toolEvents)
+                AgentTurnSummaryPill(toolEvents, message.promptTokens + message.completionTokens)
             }
             if (!streaming && message.durationMs > 0) {
                 Text(
@@ -296,6 +296,7 @@ fun AssistantMessage(
                     awaitingApproval = pendingApproval != null || pendingPlan != null,
                     awaitingAnswer = pendingQuestion != null,
                     hasAnswer = split.answer.isNotBlank(),
+                    tokensUsed = generation.tokensUsed,
                 )
                 notice.isNotBlank() -> LiveNoticePill(notice)
                 waiting -> WaitingResponsePill()
@@ -386,7 +387,7 @@ fun AssistantMessage(
 }
 
 @Composable
-private fun AgentTurnSummaryPill(events: List<AgentToolRecord>) {
+private fun AgentTurnSummaryPill(events: List<AgentToolRecord>, tokens: Long = 0) {
     val totalAdded = remember(events) { events.sumOf { it.addedLines } }
     val totalRemoved = remember(events) { events.sumOf { it.removedLines } }
     val label = buildString {
@@ -394,6 +395,7 @@ private fun AgentTurnSummaryPill(events: List<AgentToolRecord>) {
         if (totalAdded > 0 || totalRemoved > 0) {
             append(" · +$totalAdded -$totalRemoved")
         }
+        if (tokens > 0) append(" · ${formatTokens(tokens)} token")
     }
     Surface(
         shape = RoundedCornerShape(6.dp),
@@ -496,6 +498,7 @@ private fun LiveAgentStatusBar(
     awaitingApproval: Boolean,
     awaitingAnswer: Boolean = false,
     hasAnswer: Boolean,
+    tokensUsed: Long = 0,
 ) {
     val dark = LocalDarkTheme.current
     val runningTool = toolEvents.lastOrNull { it.status == ToolStatus.RUNNING }
@@ -509,7 +512,8 @@ private fun LiveAgentStatusBar(
         hasAnswer -> "Yanıt yazılıyor…"
         else -> "Planlanıyor…"
     }
-    val stepLabel = if (maxSteps > 0) "Adım $step/$maxSteps" else "Adım $step"
+    val stepLabel = (if (maxSteps > 0) "Adım $step/$maxSteps" else "Adım $step") +
+        (if (tokensUsed > 0) " · ${formatTokens(tokensUsed)} token" else "")
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -798,4 +802,11 @@ private fun ThinkingBlock(text: String, active: Boolean) {
             }
         }
     }
+}
+
+/** 1234 → "1,2K", 8_400_000 → "8,4M". */
+internal fun formatTokens(n: Long): String = when {
+    n >= 1_000_000 -> String.format(java.util.Locale("tr"), "%.1fM", n / 1_000_000.0)
+    n >= 1_000 -> String.format(java.util.Locale("tr"), "%.1fK", n / 1_000.0)
+    else -> n.toString()
 }

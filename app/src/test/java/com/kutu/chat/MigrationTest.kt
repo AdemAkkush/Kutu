@@ -69,4 +69,19 @@ class MigrationTest {
             assertEquals("", it.getString(1))
         }
     }
+
+    @Test fun migrate4To5AddsTokenColumns() {
+        helper.createDatabase("migtest45", 4).apply {
+            execSQL("INSERT INTO chats (id,title,titleLocked,model,systemPrompt,summary,summarizedUpTo,pinned,createdAt,updatedAt,persona,provider,workspaceUri,workspaceName,agentAutoApprove) VALUES (9,'Sohbet',1,'m','','',0,0,10,20,'','openai','','',0)")
+            execSQL("INSERT INTO messages (id,chatId,role,content,reasoning,model,status,error,createdAt,attachments,versions,activeVersion,durationMs,firstTokenMs,toolEvents) VALUES (2,9,'assistant','selam','','openai:m',0,'',11,'','',0,500,120,'')")
+            close()
+        }
+        val db = helper.runMigrationsAndValidate("migtest45", 5, true, AppDatabase.MIGRATION_4_5)
+        db.query("SELECT content, promptTokens, completionTokens FROM messages WHERE id = 2").use {
+            it.moveToFirst()
+            assertEquals("selam", it.getString(0))
+            assertEquals(0, it.getLong(1))
+            assertEquals(0, it.getLong(2))
+        }
+    }
 }

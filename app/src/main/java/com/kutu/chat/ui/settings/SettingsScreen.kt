@@ -613,6 +613,23 @@ private fun AgentSubPage(settings: AppSettings, vm: SettingsViewModel) {
                 FilterChip(selected = settings.agentMaxSteps == value, onClick = { vm.update { it.copy(agentMaxSteps = value) } }, label = { Text(label) })
             }
         }
+        val budgetPresets = listOf(16_000 to "16K", 32_000 to "32K", 64_000 to "64K", 128_000 to "128K", 0 to "Sınırsız")
+        Text(
+            "Ajan bağlam bütçesi (istek başına): " +
+                if (settings.agentContextTokens <= 0) "Sınırsız" else "${settings.agentContextTokens / 1000}K token",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            "Ajan her adımda konuşmanın tamamını yeniden gönderir. Bütçe aşılınca eski araç çıktıları ve dosya içerikleri " +
+                "kısaltılır, en eski adımlar özetlenir. Düşük değer çok daha az token harcar.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            budgetPresets.forEach { (value, label) ->
+                FilterChip(selected = settings.agentContextTokens == value, onClick = { vm.update { it.copy(agentContextTokens = value) } }, label = { Text(label) })
+            }
+        }
     }
 
     SettingsCard("Otomatik Doğrulama (Auto-Verify)", Icons.Default.Tune) {

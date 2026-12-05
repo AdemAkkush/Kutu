@@ -22,6 +22,13 @@ sağlayıcısını/modelini hatırlar.
 - `max_tokens` yerine `max_completion_tokens` isteyen ya da `temperature` kabul etmeyen modellerde istek otomatik onarılıp yinelenir.
 - Yerel sunuculara (`http://192.168.…`) bağlanabilmek için uygulamada şifresiz HTTP'ye izin verilir; hazır sağlayıcıların hepsi HTTPS'tir.
 
+### Token tasarrufu (1.4)
+
+- **Neden çok token harcanıyordu?** Ajan her adımda konuşmanın *tamamını* (sistem talimatı + ~50 araç tanımı ≈ 10K token + o ana kadarki tüm araç çıktıları ve yazılan dosya içerikleri) yeniden gönderir. Toplam harcama adım sayısının karesiyle büyür: 40–50 adımlık bir görev kolayca milyonlarca token eder. Hafıza (en fazla 6000 karakter) asıl neden değildir.
+- **Ajan bağlam bütçesi** (Ayarlar → Ajan, varsayılan 32K): son 4 adım dışındaki büyük araç çıktıları ve `write_file`/`edit_file` argümanları kısaltılır (JSON geçerli kalır); bütçe yine aşılırsa en eski adımlar (çağrı + yanıt birlikte) tek satırlık nota çevrilir. Sistem mesajı, sohbet geçmişi ve son adımlar korunur.
+- Araç çıktısı üst sınırı 24K → 16K karakter.
+- **Token göstergesi:** canlı adım satırında ve tur özetinde harcanan token görünür. Sağlayıcı akışta `usage` bildirirse gerçek değer, bildirmezse tahmin kullanılır.
+
 ### Güvenilirlik güncellemesi (1.3)
 
 - **Termux köprüsü v2:** zaman aşımında komut ve tüm alt süreçleri (gradle, node…) birlikte sonlandırılır, kısmi çıktı korunur; büyük çıktılar (ekran görüntüsü) taşınabilir; `allow-external-apps = false` satırı artık düzeltilir. Ayarlar → Termux → **Bağlantıyı sına** sorunu adım adım gösterir (kurulu mu, izin, köprü, anahtar, sürüm). Eski köprü algılanınca güncelleme istenir.

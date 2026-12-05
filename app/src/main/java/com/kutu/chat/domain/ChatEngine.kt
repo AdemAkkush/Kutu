@@ -84,6 +84,8 @@ data class Generation(
     val agentStep: Int = 0,
     /** Kodlama ajanı için maksimum adım sayısı (0 = sınırsız). */
     val agentMaxSteps: Int = 0,
+    /** Bu ajan turunda şimdiye kadar harcanan (gerçek ya da tahmini) toplam token. */
+    val tokensUsed: Long = 0,
 )
 
 sealed interface EngineEvent {
@@ -672,6 +674,8 @@ class ChatEngine(
         var currentStep = 1
         var lastUi = 0L
         var lastDb = 0L
+        var promptTokensUsed = 0L
+        var completionTokensUsed = 0L
 
         fun combinedText(): String = when {
             fullText.isEmpty() -> liveStepText
@@ -698,6 +702,7 @@ class ChatEngine(
                     pendingQuestion = pendingQuestion,
                     pendingPlan = pendingPlan,
                     agentStep = currentStep,
+                    tokensUsed = promptTokensUsed + completionTokensUsed,
                     agentMaxSteps = if (unlimitedSteps) 0 else maxSteps,
                 ))
             }
@@ -845,12 +850,23 @@ class ChatEngine(
             val loopDetector = com.kutu.chat.domain.agent.ToolCallRepair.LoopDetector(threshold = 3)
             var truncatedToolArgs = false
 
+            // Her adım konuşmanın tamamını + araç tanımlarını yeniden gönderir; bağlamı bütçede tutmazsak
+            // toplam token adım sayısının karesiyle büyür (birkaç dakikalık bir görevde milyonlarca token).
+            val protectedPrefix = conversation.size
+            val toolDefsChars = runCatching { NvidiaApi.JSON.encodeToString(kotlinx.serialization.builtins.ListSerializer(com.kutu.chat.data.api.ToolDefinition.serializer()), toolDefs).length }.getOrDefault(toolDefs.size * 450)
+            val agentBudget = settings.agentContextTokens.takeIf { it > 0 } ?: Int.MAX_VALUE / 4
+
             for (step in 1..maxSteps) {
                 currentStep = step
                 liveStepText = ""
                 liveStepReasoning = ""
-                if (step > 3) {
-                    com.kutu.chat.domain.agent.OutputGuard.compactConversationToolResults(conversation, keepRecent = 8)
+                if (step > 1) {
+                    com.kutu.chat.domain.agent.AgentContextManager.fit(
+                        conversation,
+                        protectedPrefix = protectedPrefix,
+                        budgetTokens = agentBudget,
+                        toolDefsChars = if (usePromptFallback) 0 else toolDefsChars,
+                    )
                 }
                 notice = if (step > 1) {
                     if (unlimitedSteps) "Adım $step…" else "Adım $step/$maxSteps…"
@@ -880,8 +896,11 @@ class ChatEngine(
                             tools = if (usePromptFallback) null else toolDefs,
                             toolChoice = if (usePromptFallback) null else "auto",
                         )
+                        var reportedUsage: com.kutu.chat.data.api.Usage? = null
+                        try {
                         api.streamChat(settings, request).collect { event ->
                             if (event is StreamEvent.Chunk) {
+                                event.usage?.let { reportedUsage = it }
                                 if (firstTokenMs == 0L && (event.content.isNotEmpty() || event.reasoning.isNotEmpty() || event.toolCallDeltas.isNotEmpty())) {
                                     firstTokenMs = System.currentTimeMillis() - startedAt
                                 }
@@ -929,6 +948,20 @@ class ChatEngine(
                                     )
                                     messages.update(current)
                                 }
+                            }
+                        }
+                        } finally {
+                            // Başarısız/yeniden denenen istekler de faturalanır; sağlayıcı bildirmediyse tahmin et.
+                            val u = reportedUsage
+                            if (u != null) {
+                                promptTokensUsed += u.promptTokens
+                                completionTokensUsed += u.completionTokens
+                            } else {
+                                promptTokensUsed += com.kutu.chat.domain.agent.AgentContextManager.estimateTokens(
+                                    conversation, if (usePromptFallback) 0 else toolDefsChars,
+                                )
+                                completionTokensUsed += (stepTextBuf.length + stepReasonBuf.length +
+                                    callAccumulators.values.sumOf { it.arguments.length }) / 3
                             }
                         }
                         break
@@ -1369,6 +1402,8 @@ class ChatEngine(
             durationMs = System.currentTimeMillis() - startedAt,
             firstTokenMs = firstTokenMs,
             toolEvents = AgentToolEvents.encode(toolRecords),
+            promptTokens = promptTokensUsed,
+            completionTokens = completionTokensUsed,
         )
         finish(chatId, current, finalText, finalReasoning, failure)
         _generations.update { it - chatId }

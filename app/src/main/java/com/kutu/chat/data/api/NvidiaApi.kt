@@ -215,13 +215,15 @@ class NvidiaApi(
             if (payload.isEmpty()) return null
             if (payload == "[DONE]") return StreamEvent.Done
             val chunk = runCatching { JSON.decodeFromString<StreamChunk>(payload) }.getOrNull() ?: return null
-            val choice = chunk.choices.firstOrNull() ?: return null
+            val usage = chunk.usage?.takeIf { it.promptTokens > 0 || it.completionTokens > 0 }
+            val choice = chunk.choices.firstOrNull()
+                ?: return usage?.let { StreamEvent.Chunk("", "", usage = it) }
             val content = choice.delta?.content.orEmpty()
             val reasoning = choice.delta?.reasoningContent ?: choice.delta?.reasoning.orEmpty()
             val toolCalls = choice.delta?.toolCalls.orEmpty()
             val finish = !choice.finishReason.isNullOrEmpty()
-            if (content.isEmpty() && reasoning.isEmpty() && toolCalls.isEmpty() && !finish) return null
-            return StreamEvent.Chunk(content, reasoning, finish, toolCalls, choice.finishReason)
+            if (content.isEmpty() && reasoning.isEmpty() && toolCalls.isEmpty() && !finish && usage == null) return null
+            return StreamEvent.Chunk(content, reasoning, finish, toolCalls, choice.finishReason, usage)
         }
 
         private fun networkError(e: IOException, timeoutSec: Int = DEFAULT_READ_TIMEOUT_SEC) = when (e) {

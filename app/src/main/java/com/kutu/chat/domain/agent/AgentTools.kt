@@ -2652,7 +2652,7 @@ class AgentToolExecutor(
     }
 
     companion object {
-        private const val MAX_TOOL_MODEL_CHARS = 24_000
+        private const val MAX_TOOL_MODEL_CHARS = 16_000
 
         private fun countOccurrences(haystack: String, needle: String): Int {
             var count = 0

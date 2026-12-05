@@ -75,6 +75,9 @@ data class MessageEntity(
     @ColumnInfo(defaultValue = "0") val firstTokenMs: Long = 0,
     /** Kodlama ajanı araç çağrıları JSON listesi, bkz. [com.kutu.chat.domain.agent.AgentToolEvents]. */
     @ColumnInfo(defaultValue = "''") val toolEvents: String = "",
+    /** Bu yanıt için harcanan tahmini/gerçek giriş (prompt) ve çıkış tokenı; 0 = bilinmiyor. */
+    @ColumnInfo(defaultValue = "0") val promptTokens: Long = 0,
+    @ColumnInfo(defaultValue = "0") val completionTokens: Long = 0,
 )
 
 /** Tüm sohbetlerde geçerli uzun süreli hafıza kaydı. */
