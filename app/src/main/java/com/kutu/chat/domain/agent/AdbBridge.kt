@@ -75,7 +75,34 @@ class AdbBridge(
     private val cacheDir: File? = context?.cacheDir,
     private val discoverConnectOverride: (suspend () -> List<AdbEndpoint>)? = null,
     private val discoverPairingOverride: (suspend () -> List<AdbEndpoint>)? = null,
+    /** OTG kabloyla bağlı cihazlar için uygulama içi ADB istemcisi (Termux gerektirmez). */
+    val usb: com.kutu.chat.domain.agent.usb.UsbAdbManager? = null,
 ) {
+    /** Hedef bir USB cihazıysa (ör. "usb:R58N12ABC") USB istemcisine yönlendirilir. */
+    private fun usbTarget(savedTarget: String, serial: String): String? {
+        val t = serial.trim().ifBlank { savedTarget.trim() }
+        return if (usb != null && com.kutu.chat.domain.agent.usb.UsbAdbManager.isUsbTarget(t)) t else null
+    }
+
+    private suspend fun <T> withUsb(target: String, block: suspend (com.kutu.chat.domain.agent.usb.UsbAdbDevice, com.kutu.chat.domain.agent.usb.AdbConnection) -> T): Result<T> {
+        val mgr = usb ?: return Result.failure(java.io.IOException("USB desteği yok."))
+        return try {
+            val (dev, conn) = mgr.connection(target)
+            Result.success(withContext(Dispatchers.IO) { block(dev, conn) })
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Kablo çekildiyse ya da oturum bozulduysa bir sonraki çağrıda yeniden bağlanılsın.
+            if (e !is com.kutu.chat.domain.agent.usb.AdbAuthPendingException) mgr.reset()
+            Result.failure(e)
+        }
+    }
+
+    private fun usbFail(e: Throwable): ToolExecutionResult {
+        val msg = "USB ADB: ${e.message ?: e.javaClass.simpleName}"
+        return ToolExecutionResult(false, msg, msg)
+    }
+
     suspend fun discoverConnectEndpoints(timeoutMs: Long = 2_500L, collectAll: Boolean = false): List<AdbEndpoint> {
         discoverConnectOverride?.let { return it() }
         return discoverMdnsServices(SERVICE_TYPE_CONNECT, timeoutMs, collectAll)
@@ -268,6 +295,17 @@ class AdbBridge(
         preferredSerial: String = "",
         autoInstall: Boolean = true,
     ): AdbConnectionResult {
+        usbTarget(savedTarget, preferredSerial)?.let { target ->
+            return withUsb(target) { dev, conn ->
+                AdbConnectionResult(
+                    ok = true,
+                    adbInstalled = true,
+                    activeSerial = dev.target,
+                    devices = listOf(AdbDeviceInfo(dev.target, "device", dev.label.replace(' ', '_'), "usb")),
+                    message = "USB ile bağlı: ${dev.label}" + if (conn.deviceBanner.isNotBlank()) " (${conn.deviceBanner.substringBefore(';').take(40)})" else "",
+                )
+            }.getOrElse { e -> AdbConnectionResult(ok = false, adbInstalled = true, message = "USB ADB: ${e.message}") }
+        }
         val (installed, installMsg) = ensureAdbInstalled(termuxUrl, termuxToken, autoInstall = autoInstall)
         if (!installed) {
             return AdbConnectionResult(ok = false, adbInstalled = false, message = installMsg)
@@ -404,6 +442,9 @@ class AdbBridge(
         allowDowngrade: Boolean = false,
         serial: String = "",
     ): ToolExecutionResult {
+        usbTarget(savedTarget, serial)?.let { target ->
+            return usbInstall(target, termuxUrl, termuxToken, apkPath.trim(), launchPackage, launchActivity, grantPermissions, allowDowngrade)
+        }
         val conn = ensureConnected(termuxUrl, termuxToken, savedTarget, preferredSerial = serial)
         if (!conn.ok) return ToolExecutionResult(false, conn.message, conn.message)
 
@@ -460,6 +501,17 @@ class AdbBridge(
         clearFirst: Boolean = false,
         serial: String = "",
     ): ToolExecutionResult {
+        usbTarget(savedTarget, serial)?.let { target ->
+            val cmd = deviceLogcatCommand(packageName, crashOnly, filter, lines.coerceIn(10, 400), clearFirst)
+            return withUsb(target) { dev, conn ->
+                val r = conn.shell(cmd, 30_000)
+                val body = r.output.trim().ifBlank { "(Eşleşen logcat satırı bulunamadı.)" }
+                val trimmed = if (body.length > 14_000) "...[kısaltıldı]...\n" + body.takeLast(14_000) else body
+                val header = "ADB Logcat (USB · ${dev.label}" + (if (packageName.isNotBlank()) " · $packageName" else "") +
+                    (if (crashOnly) " · crash" else "") + ")\n"
+                ToolExecutionResult(true, header + trimmed, (header + trimmed).take(5000))
+            }.getOrElse(::usbFail)
+        }
         val conn = ensureConnected(termuxUrl, termuxToken, savedTarget, preferredSerial = serial)
         if (!conn.ok) return ToolExecutionResult(false, conn.message, conn.message)
 
@@ -511,6 +563,18 @@ class AdbBridge(
         includeAll: Boolean = false,
         serial: String = "",
     ): ToolExecutionResult {
+        usbTarget(savedTarget, serial)?.let { target ->
+            return withUsb(target) { dev, conn ->
+                val r = conn.shell("uiautomator dump /data/local/tmp/kutu_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/kutu_ui.xml", 30_000)
+                if (!r.output.contains("<hierarchy")) {
+                    val err = "UI ağacı okunamadı: ${r.output.trim().take(500)}"
+                    ToolExecutionResult(false, err, err)
+                } else {
+                    val text = "ADB UI Ağacı (USB · ${dev.label}):\n" + parseUiHierarchy(r.output, includeAll = includeAll)
+                    ToolExecutionResult(true, text, text.take(5000))
+                }
+            }.getOrElse(::usbFail)
+        }
         val conn = ensureConnected(termuxUrl, termuxToken, savedTarget, preferredSerial = serial)
         if (!conn.ok) return ToolExecutionResult(false, conn.message, conn.message)
 
@@ -537,6 +601,18 @@ class AdbBridge(
         savedTarget: String,
         serial: String = "",
     ): Pair<ToolExecutionResult, AdbScreenshotPayload?> = withContext(Dispatchers.IO) {
+        usbTarget(savedTarget, serial)?.let { target ->
+            return@withContext withUsb(target) { dev, conn ->
+                // USB'de ikili veri doğrudan gelir; base64'e gerek yok.
+                val png = conn.runService("exec:screencap -p", timeoutMs = 30_000)
+                if (png.size < 100 || png[1] != 'P'.code.toByte() || png[2] != 'N'.code.toByte()) {
+                    val err = "Ekran görüntüsü alınamadı: ${String(png.take(300).toByteArray()).trim()}"
+                    ToolExecutionResult(false, err, err) to null
+                } else {
+                    saveScreenshot(png, dev.target)
+                }
+            }.getOrElse { usbFail(it) to null }
+        }
         val conn = ensureConnected(termuxUrl, termuxToken, savedTarget, preferredSerial = serial)
         if (!conn.ok) {
             return@withContext ToolExecutionResult(false, conn.message, conn.message) to null
@@ -562,7 +638,11 @@ class AdbBridge(
             val err = "Ekran görüntüsü verisi çözümlenemedi."
             return@withContext ToolExecutionResult(false, err, err) to null
         }
+        saveScreenshot(pngBytes, conn.activeSerial)
+    }
 
+    /** PNG'yi küçültüp JPEG olarak önbelleğe kaydeder; model ve arayüz için sonuç üretir. */
+    private fun saveScreenshot(pngBytes: ByteArray, serialLabel: String): Pair<ToolExecutionResult, AdbScreenshotPayload?> {
         val outDir = File(cacheDir ?: File(System.getProperty("java.io.tmpdir") ?: "/tmp"), "adb_screenshots").apply { mkdirs() }
         // Eski ekran görüntülerinden en son 15'ini tut, önbellek şişmesin.
         outDir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(15)?.forEach { runCatching { it.delete() } }
@@ -574,7 +654,7 @@ class AdbBridge(
             val bmp = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.size)
             if (bmp == null && context != null) {
                 val err = "Ekran görüntüsü çözümlenemedi (PNG bozuk). Cihaz ekranı kilitli ya da güvenli (FLAG_SECURE) bir ekran olabilir."
-                return@withContext ToolExecutionResult(false, err, err) to null
+                return ToolExecutionResult(false, err, err) to null
             }
             if (bmp != null) {
                 width = bmp.width
@@ -601,15 +681,15 @@ class AdbBridge(
             width = width,
             height = height,
             sizeKb = sizeKb,
-            serial = conn.activeSerial,
+            serial = serialLabel,
         )
         val displayJson = com.kutu.chat.data.api.NvidiaApi.JSON.encodeToString(AdbScreenshotPayload.serializer(), payload)
         val modelText = buildString {
-            append("Ekran görüntüsü alındı (${conn.activeSerial}): ${width}x${height} px, ${sizeKb} KB.\n")
+            append("Ekran görüntüsü alındı ($serialLabel): ${width}x${height} px, ${sizeKb} KB.\n")
             append("Yerel dosya: ${outFile.absolutePath}\n")
             append("İpucu: Ekrandaki düğmelerin tam koordinatlarını ve metinlerini görmek için `adb_ui_tree` aracını da kullanabilirsin.")
         }
-        ToolExecutionResult(ok = true, modelOutput = modelText, displayOutput = displayJson) to payload
+        return ToolExecutionResult(ok = true, modelOutput = modelText, displayOutput = displayJson) to payload
     }
 
     suspend fun shell(
@@ -623,6 +703,13 @@ class AdbBridge(
         val clean = command.trim()
         checkDangerousAdbShell(clean)?.let {
             return ToolExecutionResult(false, it, it)
+        }
+        usbTarget(savedTarget, serial)?.let { target ->
+            return withUsb(target) { dev, conn ->
+                val r = conn.shell(clean, timeoutSec.coerceIn(5, 180) * 1000)
+                val text = "ADB Shell (USB · ${dev.label}) · çıkış=${r.exitCode}" + if (r.output.isNotBlank()) "\n" + r.output else ""
+                ToolExecutionResult(r.exitCode == 0, text.take(14_000), text.take(5_000))
+            }.getOrElse(::usbFail)
         }
         val conn = ensureConnected(termuxUrl, termuxToken, savedTarget, preferredSerial = serial)
         if (!conn.ok) return ToolExecutionResult(false, conn.message, conn.message)
@@ -642,6 +729,87 @@ class AdbBridge(
             modelOutput = combined.take(14_000),
             displayOutput = combined.take(5_000),
         )
+    }
+
+    /**
+     * USB üzerinden APK kurar: `cmd package install -S <boyut>` akışına dosya baytları yazılır (Android 7+).
+     * APK uygulamanın okuyabildiği bir yerde (proje klasörü) olmalı; Termux'un özel klasöründeyse köprü üzerinden okunur.
+     */
+    private suspend fun usbInstall(
+        target: String,
+        termuxUrl: String,
+        termuxToken: String,
+        apkPath: String,
+        launchPackage: String,
+        launchActivity: String,
+        grantPermissions: Boolean,
+        allowDowngrade: Boolean,
+    ): ToolExecutionResult {
+        if (apkPath.isBlank()) return ToolExecutionResult(false, "apk_path boş olamaz.", "apk_path boş.")
+        val local = File(apkPath)
+        val bytes: ByteArray = when {
+            local.isFile && local.canRead() -> withContext(Dispatchers.IO) { local.readBytes() }
+            termuxUrl.isNotBlank() -> {
+                // Termux klasöründeki APK'yı köprüden base64 olarak al (en fazla ~6 MB).
+                val r = runCatching {
+                    termuxExec(termuxUrl, termuxToken, "base64 ${shellPathExpr(apkPath)} | tr -d '\\n'", 60, TermuxBridge.MAX_STDOUT_LIMIT)
+                }.getOrNull()
+                val decoded = r?.takeIf { it.exitCode == 0 && !it.truncated }?.let { runCatching { Base64.decode(it.stdout.trim(), Base64.DEFAULT) }.getOrNull() }
+                decoded ?: return ToolExecutionResult(
+                    false,
+                    "APK okunamadı: $apkPath. USB kurulumu için APK'yı proje klasörüne kopyalayın (ör. Termux'ta: cp app-debug.apk <proje>/).",
+                    "APK okunamadı: $apkPath",
+                )
+            }
+            else -> return ToolExecutionResult(false, "APK bulunamadı: $apkPath", "APK bulunamadı: $apkPath")
+        }
+        val flags = buildList {
+            add("-r")
+            if (allowDowngrade) add("-d")
+            if (grantPermissions) add("-g")
+        }.joinToString(" ")
+        return withUsb(target) { dev, conn ->
+            val t0 = System.currentTimeMillis()
+            val out = String(conn.runService("exec:cmd package install -S ${bytes.size} $flags", timeoutMs = 180_000, input = bytes)).trim()
+            val ok = out.contains("Success", ignoreCase = true)
+            var text = "ADB (USB · ${dev.label}) install · ${bytes.size / 1024} KB · ${System.currentTimeMillis() - t0} ms\n$out"
+            if (!ok && out.contains("Unknown command", ignoreCase = true)) {
+                text += "\nBu cihazda akışlı kurulum desteklenmiyor (Android 7 öncesi)."
+            }
+            if (ok && launchPackage.isNotBlank()) {
+                val launch = if (launchActivity.isNotBlank()) {
+                    val comp = if ('/' in launchActivity) launchActivity else "$launchPackage/$launchActivity"
+                    "am start -n ${shellQuote(comp)}"
+                } else {
+                    "monkey -p ${shellQuote(launchPackage)} -c android.intent.category.LAUNCHER 1"
+                }
+                val r = conn.shell(launch, 25_000)
+                text += "\n\nUygulama başlatıldı ($launchPackage · çıkış=${r.exitCode}):\n${r.output}"
+            }
+            ToolExecutionResult(ok, text.take(4000), text.take(4000))
+        }.getOrElse(::usbFail)
+    }
+
+    /** Cihazın kendi kabuğunda çalışan logcat komutu (USB için; `adb -s` öneki olmadan). */
+    private fun deviceLogcatCommand(packageName: String, crashOnly: Boolean, filter: String, n: Int, clearFirst: Boolean): String = buildString {
+        if (clearFirst) {
+            append("logcat -c && echo 'Logcat tamponu temizlendi.'")
+            return@buildString
+        }
+        val pkg = packageName.trim()
+        when {
+            crashOnly -> {
+                append("logcat -b crash -d -t $n -v threadtime")
+                if (pkg.isNotBlank()) append(" | grep -i -E ${shellQuote("$pkg|FATAL EXCEPTION|AndroidRuntime|Caused by|at ")}")
+            }
+            pkg.isNotBlank() -> {
+                append("PID=\$(pidof -s ${shellQuote(pkg)}); ")
+                append("if [ -n \"\$PID\" ]; then logcat -d --pid=\$PID -t $n -v threadtime; ")
+                append("else logcat -d -t ${n * 3} -v threadtime | grep -i -E ${shellQuote("$pkg|AndroidRuntime|FATAL EXCEPTION")} | tail -n $n; fi")
+            }
+            else -> append("logcat -d -t $n -v threadtime")
+        }
+        if (filter.isNotBlank()) append(" | grep -i -E ${shellQuote(filter.trim())} | tail -n $n")
     }
 
     // ---- Android NsdManager (mDNS) Kablosuz Hata Ayıklama Keşfi ----

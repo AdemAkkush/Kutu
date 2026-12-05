@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <uses-permission android:name="com.termux.permission.RUN_COMMAND" />
+    <!-- OTG kabloyla başka cihazlara ADB (isteğe bağlı; USB Host olmayan cihazlarda da kurulur) -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
     <queries>
         <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH" /></intent>

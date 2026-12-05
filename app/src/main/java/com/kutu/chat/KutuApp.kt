@@ -43,7 +43,7 @@ class AppContainer(val app: Application) {
     val checkpoints = CheckpointStore(app)
     val github = GitHubSyncManager(app)
     val termux = TermuxBridge(autoStarter = TermuxBridge.androidAutoStarter(app))
-    val adb = AdbBridge(termux, app)
+    val adb = AdbBridge(termux, app, usb = com.kutu.chat.domain.agent.usb.UsbAdbManager(app))
     val skills = SkillManager(app)
     val mcp = McpClient()
     val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux, skills, mcp, adb, memoryMeta).also { eng ->

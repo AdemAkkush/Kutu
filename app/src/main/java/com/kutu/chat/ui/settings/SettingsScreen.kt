@@ -31,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Cancel
@@ -371,12 +372,12 @@ private fun SettingsHubContent(
         GroupDivider()
         SettingsNavRow(
             icon = Icons.Default.Adb,
-            title = "Kablosuz ADB",
+            title = "ADB (Kablosuz & USB)",
             subtitle = if (settings.adbEnabled && settings.adbTarget.isNotBlank()) {
                 "Son cihaz: ${settings.adbTarget}"
             } else "APK kur, canlı Logcat & ekran görüntüsü",
-            badgeText = if (settings.termuxEnabled && settings.adbEnabled) "Açık" else "Kapalı",
-            badgeActive = settings.termuxEnabled && settings.adbEnabled,
+            badgeText = if (settings.adbEnabled && (settings.termuxEnabled || settings.adbTarget.startsWith("usb"))) "Açık" else "Kapalı",
+            badgeActive = settings.adbEnabled && (settings.termuxEnabled || settings.adbTarget.startsWith("usb")),
             onClick = { onNavigate(SettingsPage.ADB) },
         )
         GroupDivider()
@@ -898,9 +899,9 @@ private fun AdbSubPage(settings: AppSettings, vm: SettingsViewModel, onOpenTermu
     var adbTargetInput by remember(settings.adbTarget) { mutableStateOf(settings.adbTarget) }
 
     if (!settings.termuxEnabled) {
-        SettingsCard("Termux Gerekli", Icons.Default.Terminal) {
+        SettingsCard("Kablosuz ADB için Termux Gerekli", Icons.Default.Terminal) {
             Text(
-                "Kablosuz ADB, Termux içindeki resmi `android-tools` paketini kullanır. Önce Termux köprüsünü etkinleştirin.",
+                "Kablosuz ADB, Termux içindeki resmi `android-tools` paketini kullanır. Önce Termux köprüsünü etkinleştirin. (USB kablo bağlantısı Termux olmadan da çalışır.)",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -909,7 +910,7 @@ private fun AdbSubPage(settings: AppSettings, vm: SettingsViewModel, onOpenTermu
     }
 
     SettingsCard("Kablosuz ADB Bağlantısı", Icons.Default.Adb) {
-        ToggleRow("Kablosuz ADB araçlarını etkinleştir", settings.adbEnabled, enabled = settings.termuxEnabled) { v ->
+        ToggleRow("ADB araçlarını etkinleştir", settings.adbEnabled) { v ->
             vm.update { it.copy(adbEnabled = v) }
         }
         Button(
@@ -945,6 +946,45 @@ private fun AdbSubPage(settings: AppSettings, vm: SettingsViewModel, onOpenTermu
                 status,
                 style = MaterialTheme.typography.bodySmall,
                 color = if (status.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+
+    SettingsCard("USB (OTG Kablo)", Icons.Default.Usb) {
+        LaunchedEffect(Unit) { vm.refreshUsbDevices() }
+        Text(
+            "Başka bir telefon/tableti OTG kabloyla bağlayın. Termux gerekmez; Kutu'nun kendi ADB istemcisi kullanılır. " +
+                "Hedef cihazda Geliştirici Seçenekleri → USB hata ayıklama açık olmalı.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (!vm.usbSupported) {
+            Text("Bu telefon USB Host (OTG) desteklemiyor.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        } else {
+            OutlinedButton(onClick = { vm.refreshUsbDevices() }, enabled = !vm.usbBusy, modifier = Modifier.fillMaxWidth()) {
+                Text("USB cihazlarını yenile")
+            }
+            vm.usbDevices.forEach { d ->
+                val active = settings.adbTarget == d.target
+                AdbDeviceRow(
+                    title = d.label,
+                    subtitle = if (d.serial.isNotBlank()) "Seri: ${d.serial}" else if (d.hasPermission) d.deviceName else "İzin gerekli",
+                    badge = if (active) "Etkin" else null,
+                    actionLabel = when {
+                        vm.usbBusy -> null
+                        active -> "Yeniden bağlan"
+                        d.hasPermission -> "Bağlan"
+                        else -> "İzin ver & bağlan"
+                    },
+                    onAction = { vm.connectUsb(d) },
+                )
+            }
+        }
+        vm.usbStatus?.let { st ->
+            Text(
+                st,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (st.startsWith("Hata")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
             )
         }
     }

@@ -711,7 +711,9 @@ class ChatEngine(
             val gitLink = githubSync?.getLink(chat.workspaceUri)
             val liveSettings = settingsStore.settings.value
             val hasTermux = termuxBridge != null && liveSettings.termuxEnabled && liveSettings.termuxUrl.isNotBlank()
-            val hasAdb = hasTermux && adbBridge != null && liveSettings.adbEnabled
+            // USB hedefi Termux gerektirmez (uygulama içi ADB istemcisi); kablosuz ADB Termux'taki adb'yi kullanır.
+            val usbAdb = com.kutu.chat.domain.agent.usb.UsbAdbManager.isUsbTarget(liveSettings.adbTarget)
+            val hasAdb = adbBridge != null && liveSettings.adbEnabled && (hasTermux || usbAdb)
             val topEntries = runCatching {
                 backend.listDir("", maxDepth = 2, maxEntries = 35).map { if (it.isDir) "${it.path}/" else it.path }
             }.getOrDefault(emptyList())

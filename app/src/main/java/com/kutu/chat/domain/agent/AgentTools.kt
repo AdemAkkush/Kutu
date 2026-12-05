@@ -1391,7 +1391,7 @@ class AgentToolExecutor(
                     )
                 }
                 AgentTools.ADB_STATUS -> {
-                    val preErr = if (adbBridge == null || termuxUrl.isBlank()) {
+                    val preErr = if (adbBridge == null || (termuxUrl.isBlank() && !com.kutu.chat.domain.agent.usb.UsbAdbManager.isUsbTarget(adbTarget))) {
                         "Kablosuz ADB etkin değil. Ayarlar → Ajan → Kablosuz ADB bölümünden etkinleştirin."
                     } else null
                     PreparedToolCall(
@@ -1405,7 +1405,7 @@ class AgentToolExecutor(
                     val apk = args.str("apk_path").trim()
                     val pkg = args.str("launch_package").trim()
                     val preErr = when {
-                        adbBridge == null || termuxUrl.isBlank() -> "Kablosuz ADB etkin değil."
+                        adbBridge == null || (termuxUrl.isBlank() && !com.kutu.chat.domain.agent.usb.UsbAdbManager.isUsbTarget(adbTarget)) -> "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli)."
                         apk.isBlank() -> "apk_path boş olamaz."
                         else -> null
                     }
@@ -1420,7 +1420,7 @@ class AgentToolExecutor(
                     val pkg = args.str("package_name").trim()
                     val crash = args.bool("crash_only", false)
                     val clear = args.bool("clear_first", false)
-                    val preErr = if (adbBridge == null || termuxUrl.isBlank()) "Kablosuz ADB etkin değil." else null
+                    val preErr = if (adbBridge == null || (termuxUrl.isBlank() && !com.kutu.chat.domain.agent.usb.UsbAdbManager.isUsbTarget(adbTarget))) "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli)." else null
                     val label = when {
                         clear -> "Tamponu temizle"
                         crash && pkg.isNotBlank() -> "$pkg (crash)"
@@ -1436,7 +1436,7 @@ class AgentToolExecutor(
                     )
                 }
                 AgentTools.ADB_SCREENSHOT -> {
-                    val preErr = if (adbBridge == null || termuxUrl.isBlank()) "Kablosuz ADB etkin değil." else null
+                    val preErr = if (adbBridge == null || (termuxUrl.isBlank() && !com.kutu.chat.domain.agent.usb.UsbAdbManager.isUsbTarget(adbTarget))) "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli)." else null
                     PreparedToolCall(
                         toolCallId, name, args, rawArgs,
                         summary = "Canlı cihaz ekranı",
@@ -1445,7 +1445,7 @@ class AgentToolExecutor(
                     )
                 }
                 AgentTools.ADB_UI_TREE -> {
-                    val preErr = if (adbBridge == null || termuxUrl.isBlank()) "Kablosuz ADB etkin değil." else null
+                    val preErr = if (adbBridge == null || (termuxUrl.isBlank() && !com.kutu.chat.domain.agent.usb.UsbAdbManager.isUsbTarget(adbTarget))) "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli)." else null
                     PreparedToolCall(
                         toolCallId, name, args, rawArgs,
                         summary = "Ekran öğeleri & koordinatlar",
@@ -1457,7 +1457,7 @@ class AgentToolExecutor(
                     val cmd = args.str("command").trim()
                     val danger = AdbBridge.checkDangerousAdbShell(cmd)
                     val preErr = when {
-                        adbBridge == null || termuxUrl.isBlank() -> "Kablosuz ADB etkin değil."
+                        adbBridge == null || (termuxUrl.isBlank() && !com.kutu.chat.domain.agent.usb.UsbAdbManager.isUsbTarget(adbTarget)) -> "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli)."
                         danger != null -> danger
                         else -> null
                     }
@@ -2556,7 +2556,7 @@ class AgentToolExecutor(
     }
 
     private suspend fun execAdbStatus(args: JsonObject): ToolExecutionResult {
-        val bridge = adbBridge ?: return ToolExecutionResult(false, "Kablosuz ADB etkin değil.", "ADB etkin değil.")
+        val bridge = adbBridge ?: return ToolExecutionResult(false, "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli).", "ADB etkin değil.")
         val serial = args.str("serial").trim()
         val conn = bridge.ensureConnected(termuxUrl, termuxToken, adbTarget, preferredSerial = serial)
         val out = buildString {
@@ -2584,7 +2584,7 @@ class AgentToolExecutor(
     }
 
     private suspend fun execAdbInstall(args: JsonObject): ToolExecutionResult {
-        val bridge = adbBridge ?: return ToolExecutionResult(false, "Kablosuz ADB etkin değil.", "ADB etkin değil.")
+        val bridge = adbBridge ?: return ToolExecutionResult(false, "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli).", "ADB etkin değil.")
         val rawPath = args.str("apk_path").trim()
         val resolvedPath = if (!rawPath.startsWith("/") && !rawPath.startsWith("~/") && !rawPath.startsWith("\$")) {
             val base = backend.nativeDir
@@ -2604,7 +2604,7 @@ class AgentToolExecutor(
     }
 
     private suspend fun execAdbLogcat(args: JsonObject): ToolExecutionResult {
-        val bridge = adbBridge ?: return ToolExecutionResult(false, "Kablosuz ADB etkin değil.", "ADB etkin değil.")
+        val bridge = adbBridge ?: return ToolExecutionResult(false, "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli).", "ADB etkin değil.")
         return bridge.logcat(
             termuxUrl = termuxUrl,
             termuxToken = termuxToken,
@@ -2619,7 +2619,7 @@ class AgentToolExecutor(
     }
 
     private suspend fun execAdbScreenshot(args: JsonObject): ToolExecutionResult {
-        val bridge = adbBridge ?: return ToolExecutionResult(false, "Kablosuz ADB etkin değil.", "ADB etkin değil.")
+        val bridge = adbBridge ?: return ToolExecutionResult(false, "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli).", "ADB etkin değil.")
         return bridge.screenshot(
             termuxUrl = termuxUrl,
             termuxToken = termuxToken,
@@ -2629,7 +2629,7 @@ class AgentToolExecutor(
     }
 
     private suspend fun execAdbUiTree(args: JsonObject): ToolExecutionResult {
-        val bridge = adbBridge ?: return ToolExecutionResult(false, "Kablosuz ADB etkin değil.", "ADB etkin değil.")
+        val bridge = adbBridge ?: return ToolExecutionResult(false, "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli).", "ADB etkin değil.")
         return bridge.uiTree(
             termuxUrl = termuxUrl,
             termuxToken = termuxToken,
@@ -2640,7 +2640,7 @@ class AgentToolExecutor(
     }
 
     private suspend fun execAdbShell(args: JsonObject): ToolExecutionResult {
-        val bridge = adbBridge ?: return ToolExecutionResult(false, "Kablosuz ADB etkin değil.", "ADB etkin değil.")
+        val bridge = adbBridge ?: return ToolExecutionResult(false, "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli).", "ADB etkin değil.")
         return bridge.shell(
             termuxUrl = termuxUrl,
             termuxToken = termuxToken,

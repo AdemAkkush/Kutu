@@ -1065,6 +1065,42 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
         }
     }
 
+    // ---- USB (OTG) ADB: uygulama içi istemci ----
+    var usbDevices by mutableStateOf<List<com.kutu.chat.domain.agent.usb.UsbAdbDevice>>(emptyList())
+    var usbBusy by mutableStateOf(false)
+    var usbStatus by mutableStateOf<String?>(null)
+    val usbSupported: Boolean get() = c.adb.usb?.isSupported == true
+
+    fun refreshUsbDevices() {
+        val mgr = c.adb.usb ?: return
+        usbDevices = mgr.listDevices()
+        usbStatus = when {
+            !mgr.isSupported -> "Hata: Bu telefon USB Host (OTG) desteklemiyor."
+            usbDevices.isEmpty() -> "USB cihazı görünmüyor. OTG kabloyu takın ve hedef cihazda Geliştirici Seçenekleri → USB hata ayıklama'yı açın. " +
+                "Hedef cihaz 'USB kullanımı' sorarsa 'Dosya aktarımı'nı seçin."
+            else -> null
+        }
+    }
+
+    fun connectUsb(device: com.kutu.chat.domain.agent.usb.UsbAdbDevice) {
+        val mgr = c.adb.usb ?: return
+        if (usbBusy) return
+        usbBusy = true
+        usbStatus = "Bağlanıyor… İzin penceresi çıkarsa onaylayın; hedef cihazda 'USB hata ayıklamasına izin ver' sorulursa " +
+            "'Bu bilgisayara her zaman izin ver'i işaretleyip onaylayın."
+        viewModelScope.launch {
+            runCatching { mgr.connection(device.target.takeIf { device.serial.isNotBlank() } ?: ("usb:" + device.deviceName), authWaitMs = 45_000) }
+                .onSuccess { (dev, conn) ->
+                    c.settings.update { it.copy(adbTarget = dev.target, adbEnabled = true) }
+                    val model = runCatching { conn.shell("getprop ro.product.model", 5_000).output.trim() }.getOrDefault("")
+                    usbStatus = "✓ USB ile bağlandı: ${model.ifBlank { dev.label }}. Ajan artık bu cihazı kullanacak."
+                }
+                .onFailure { e -> usbStatus = "Hata: ${e.message ?: "USB bağlantısı kurulamadı"}" }
+            usbDevices = mgr.listDevices()
+            usbBusy = false
+        }
+    }
+
     /** Ajan ve araçların kullanacağı etkin cihazı seçer. */
     fun selectAdbDevice(serial: String) {
         c.settings.update { it.copy(adbTarget = serial, adbEnabled = true) }
