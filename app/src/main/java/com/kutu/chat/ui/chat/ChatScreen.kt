@@ -195,6 +195,7 @@ fun ChatScreen(
     onOpenPersonas: () -> Unit,
     onOpenWorkspaceExplorer: () -> Unit = {},
     onOpenSkills: () -> Unit = {},
+    onOpenTerminal: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -679,6 +680,7 @@ fun ChatScreen(
             onOpenSkills = { showWorkspaceControls = false; onOpenSkills() },
             onOpenGitHub = { showWorkspaceControls = false; showGitHubSync = true },
             onOpenSettings = { showWorkspaceControls = false; onOpenSettings() },
+            onOpenTerminal = { showWorkspaceControls = false; onOpenTerminal() },
             onChangeWorkspace = { showWorkspaceControls = false; showWorkspacePicker = true },
             onDismiss = { showWorkspaceControls = false },
         )
@@ -946,6 +948,7 @@ private fun WorkspaceControlSheet(
     onOpenSkills: () -> Unit,
     onOpenGitHub: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenTerminal: () -> Unit = {},
     onChangeWorkspace: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1029,6 +1032,10 @@ private fun WorkspaceControlSheet(
                         onClick = onOpenGitHub,
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    if (termuxEnabled) {
+                        ControlSheetRow(Icons.Default.Terminal, "Terminal", "Komut çalıştır, ortam kur (Android, Node, Python), süreçleri yönet", onClick = onOpenTerminal)
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    }
                     ControlSheetRow(
                         if (adbEnabled) Icons.Default.Adb else Icons.Default.Terminal,
                         "Termux & Kablosuz ADB",

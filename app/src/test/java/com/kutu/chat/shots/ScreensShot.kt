@@ -150,4 +150,17 @@ suspend fun load() = coroutineScope {
         val vm = SettingsViewModel(container)
         shot("settings_dark", true, "Ayarlar") { SettingsScreen(vm, {}, {}) }
     }
+
+    @Test fun terminalDark() {
+        container.settings.update { it.copy(termuxEnabled = true) }
+        val vm = com.kutu.chat.ui.terminal.TerminalViewModel(container)
+        vm.entries += com.kutu.chat.ui.terminal.TerminalViewModel.Entry(1, "git status", "İbni sina").apply {
+            output = "On branch main\nChanges not staged for commit:\n\tmodified:   main.py"; running = false; exitCode = 0; durationMs = 420
+        }
+        vm.entries += com.kutu.chat.ui.terminal.TerminalViewModel.Entry(2, "python main.py tablolar.pdf", "İbni sina").apply {
+            output = "Sayfa 1: 2 tablo\nSayfa 2: 1 tablo\nSayfa 3: işleniyor…"; running = true
+        }
+        val ws = com.kutu.chat.data.workspace.WorkspaceRef("/tmp/ibni", "İbni sina", com.kutu.chat.data.workspace.WorkspaceKind.values().first())
+        shot("terminal_dark", true, "Sayfa 3") { com.kutu.chat.ui.terminal.TerminalScreen(vm, ws, {}, {}) }
+    }
 }

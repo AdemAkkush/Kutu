@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
             initializer { SettingsViewModel(container) }
             initializer { PersonasViewModel(container) }
             initializer { SkillsViewModel(container) }
+            initializer { com.kutu.chat.ui.terminal.TerminalViewModel(container) }
         }
         setContent {
             val settings by container.settings.settings.collectAsStateWithLifecycle()
@@ -139,6 +140,7 @@ private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, share
                     onOpenPersonas = { nav.navigate("personas") },
                     onOpenWorkspaceExplorer = { nav.navigate("workspace") },
                     onOpenSkills = { nav.navigate("skills") },
+                    onOpenTerminal = { nav.navigate("terminal") },
                 )
             }
         }
@@ -177,6 +179,16 @@ private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, share
                 onStart = { persona -> chatVm.startChatWith(persona); nav.popBackStack() },
             )
         }
+        composable("terminal") {
+            val ws by chatVm.activeWorkspace.collectAsStateWithLifecycle()
+            val vm: com.kutu.chat.ui.terminal.TerminalViewModel = viewModel(factory = factory)
+            com.kutu.chat.ui.terminal.TerminalScreen(
+                vm = vm,
+                workspace = ws,
+                onBack = { nav.popBackStack() },
+                onOpenTermuxSettings = { nav.navigate("settings") },
+            )
+        }
         composable("memory") {
             val vm: MemoryViewModel = viewModel(factory = factory)
             MemoryScreen(vm, onBack = { nav.popBackStack() })
@@ -187,6 +199,7 @@ private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, share
                 vm = vm,
                 onBack = { nav.popBackStack() },
                 onOpenMemory = { nav.navigate("memory") },
+                onOpenTerminal = { nav.navigate("terminal") },
                 onChatsDeleted = { ids ->
                     val openId = chatVm.currentChatId.value
                     if (openId != null && openId in ids) chatVm.newChat()

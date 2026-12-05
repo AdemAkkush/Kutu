@@ -155,6 +155,7 @@ fun SettingsScreen(
     vm: SettingsViewModel,
     onBack: () -> Unit,
     onOpenMemory: () -> Unit,
+    onOpenTerminal: () -> Unit = {},
     onChatsDeleted: (List<Long>) -> Unit = {},
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -218,7 +219,7 @@ fun SettingsScreen(
                 SettingsPage.GENERATION -> GenerationSubPage(settings = settings, vm = vm)
                 SettingsPage.AGENT -> AgentSubPage(settings = settings, vm = vm)
                 SettingsPage.GITHUB -> GitHubSubPage(settings = settings, vm = vm)
-                SettingsPage.TERMUX -> TermuxSubPage(settings = settings, vm = vm)
+                SettingsPage.TERMUX -> TermuxSubPage(settings = settings, vm = vm, onOpenTerminal = onOpenTerminal)
                 SettingsPage.ADB -> AdbSubPage(settings = settings, vm = vm, onOpenTermux = { page = SettingsPage.TERMUX })
                 SettingsPage.MCP -> McpSubPage(settings = settings, vm = vm)
                 SettingsPage.VOICE -> VoiceSubPage(settings = settings, vm = vm)
@@ -750,7 +751,7 @@ private fun GitHubSubPage(settings: AppSettings, vm: SettingsViewModel) {
 }
 
 @Composable
-private fun TermuxSubPage(settings: AppSettings, vm: SettingsViewModel) {
+private fun TermuxSubPage(settings: AppSettings, vm: SettingsViewModel, onOpenTerminal: () -> Unit = {}) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var termuxUrlInput by remember(settings.termuxUrl) { mutableStateOf(settings.termuxUrl) }
@@ -899,6 +900,17 @@ private fun TermuxSubPage(settings: AppSettings, vm: SettingsViewModel) {
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+    }
+
+    if (settings.termuxEnabled) {
+        SettingsCard("Terminal ve Hazır Ortamlar", Icons.Default.Terminal) {
+            Text(
+                "Uygulama içinden Termux komutu çalıştır, tek dokunuşla Android (JDK + Gradle + SDK), Node.js veya Python ortamı kur, arka plan süreçlerini izle.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Button(onClick = onOpenTerminal, modifier = Modifier.fillMaxWidth()) { Text("Terminali aç") }
         }
     }
 
