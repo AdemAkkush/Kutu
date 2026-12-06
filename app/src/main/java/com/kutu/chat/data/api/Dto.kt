@@ -40,6 +40,8 @@ data class ToolCallDto(
     val id: String,
     @EncodeDefault(EncodeDefault.Mode.ALWAYS) val type: String = "function",
     val function: ToolCallFunctionDto,
+    /** Google Gemini (OpenAI uyumlu uç): `{"google":{"thought_signature":"…"}}`; sonraki istekte aynen geri gönderilmeli. */
+    @SerialName("extra_content") val extraContent: JsonObject? = null,
 )
 
 @Serializable
@@ -54,6 +56,7 @@ data class ToolCallDelta(
     val id: String? = null,
     val type: String? = null,
     val function: ToolCallFunctionDelta? = null,
+    @SerialName("extra_content") val extraContent: JsonObject? = null,
 )
 
 @Serializable
@@ -98,6 +101,8 @@ data class ChatMessageDto(
     val toolCalls: List<ToolCallDto> = emptyList(),
     val toolCallId: String? = null,
     val name: String? = null,
+    /** OpenRouter: modelin akıl yürütme blokları (Gemini düşünce imzası dahil); araç adımında geri gönderilmeli. */
+    val reasoningDetails: JsonArray? = null,
 )
 
 object ChatMessageSerializer : KSerializer<ChatMessageDto> {
@@ -143,6 +148,7 @@ object ChatMessageSerializer : KSerializer<ChatMessageDto> {
                                     buildJsonObject {
                                         put("id", tc.id)
                                         put("type", tc.type)
+                                        tc.extraContent?.let { put("extra_content", it) }
                                         put(
                                             "function",
                                             buildJsonObject {
@@ -156,6 +162,7 @@ object ChatMessageSerializer : KSerializer<ChatMessageDto> {
                         },
                     )
                 }
+                value.reasoningDetails?.takeIf { it.isNotEmpty() }?.let { put("reasoning_details", it) }
             },
         )
     }
@@ -225,6 +232,7 @@ data class Delta(
     @SerialName("reasoning_content") val reasoningContent: String? = null,
     val reasoning: String? = null,
     @SerialName("tool_calls") val toolCalls: List<ToolCallDelta>? = null,
+    @SerialName("reasoning_details") val reasoningDetails: JsonArray? = null,
 )
 
 @Serializable
@@ -252,6 +260,7 @@ sealed interface StreamEvent {
         val finishReason: String? = null,
         /** Sağlayıcı token kullanımını bildirdiyse (genelde son parça) dolu; aksi halde null. */
         val usage: Usage? = null,
+        val reasoningDetails: JsonArray? = null,
     ) : StreamEvent
     data object Done : StreamEvent
 }

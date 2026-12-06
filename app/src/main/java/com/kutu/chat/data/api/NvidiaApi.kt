@@ -116,10 +116,13 @@ class NvidiaApi(
             .header("Accept", "application/json, text/event-stream")
     }
 
-    private fun buildRequest(settings: AppSettings, path: String, body: ChatRequest): Request =
-        authorized(Request.Builder().url(baseUrl(settings) + path), settings)
-            .post(JSON.encodeToString(body).toRequestBody(JSON_MEDIA))
+    private fun buildRequest(settings: AppSettings, path: String, body: ChatRequest): Request {
+        val base = baseUrl(settings)
+        val sent = if ("generativelanguage.googleapis.com" in base) ThoughtSignatures.ensureForGemini(body) else body
+        return authorized(Request.Builder().url(base + path), settings)
+            .post(JSON.encodeToString(sent).toRequestBody(JSON_MEDIA))
             .build()
+    }
 
     private fun buildGet(settings: AppSettings, path: String): Request =
         authorized(Request.Builder().url(baseUrl(settings) + path), settings).get().build()
@@ -221,9 +224,10 @@ class NvidiaApi(
             val content = choice.delta?.content.orEmpty()
             val reasoning = choice.delta?.reasoningContent ?: choice.delta?.reasoning.orEmpty()
             val toolCalls = choice.delta?.toolCalls.orEmpty()
+            val details = choice.delta?.reasoningDetails?.takeIf { it.isNotEmpty() }
             val finish = !choice.finishReason.isNullOrEmpty()
-            if (content.isEmpty() && reasoning.isEmpty() && toolCalls.isEmpty() && !finish && usage == null) return null
-            return StreamEvent.Chunk(content, reasoning, finish, toolCalls, choice.finishReason, usage)
+            if (content.isEmpty() && reasoning.isEmpty() && toolCalls.isEmpty() && !finish && usage == null && details == null) return null
+            return StreamEvent.Chunk(content, reasoning, finish, toolCalls, choice.finishReason, usage, details)
         }
 
         private fun networkError(e: IOException, timeoutSec: Int = DEFAULT_READ_TIMEOUT_SEC) = when (e) {

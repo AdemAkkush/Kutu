@@ -908,6 +908,7 @@ class ChatEngine(
                 var stepTextBuf = StringBuilder()
                 var stepReasonBuf = StringBuilder()
                 val callAccumulators = LinkedHashMap<Int, ToolCallAccumulator>()
+                val stepReasoningDetails = ArrayList<kotlinx.serialization.json.JsonObject>()
                 truncatedToolArgs = false
 
                 var attempt = 0
@@ -917,6 +918,7 @@ class ChatEngine(
                         stepTextBuf = StringBuilder()
                         stepReasonBuf = StringBuilder()
                         callAccumulators.clear()
+                        stepReasoningDetails.clear()
                         truncatedToolArgs = false
                         val request = ChatRequest(
                             model = ref.model,
@@ -939,6 +941,7 @@ class ChatEngine(
                                 }
                                 if (event.content.isNotEmpty()) stepTextBuf.append(event.content)
                                 if (event.reasoning.isNotEmpty()) stepReasonBuf.append(event.reasoning)
+                                event.reasoningDetails?.let { com.kutu.chat.data.api.ThoughtSignatures.mergeDetails(stepReasoningDetails, it) }
                                 if (event.finishReason == "length" && callAccumulators.isNotEmpty()) truncatedToolArgs = true
                                 for (delta in event.toolCallDeltas) {
                                     accumulateToolDelta(callAccumulators, delta)
@@ -1055,6 +1058,7 @@ class ChatEngine(
                     else ToolCallDto(
                         id = acc.id.ifBlank { "call_${step}_$idx" },
                         function = ToolCallFunctionDto(fnName, acc.arguments.toString()),
+                        extraContent = acc.extraContent,
                     )
                 }.distinctBy { it.id }
 
@@ -1152,7 +1156,14 @@ class ChatEngine(
 
                 // Asistanın araç çağırma turunu konuşmaya ekle.
                 if (nativeCalls.isNotEmpty()) {
-                    conversation.add(ChatMessageDto(role = "assistant", content = visibleStepText, toolCalls = calls))
+                    conversation.add(
+                        ChatMessageDto(
+                            role = "assistant",
+                            content = visibleStepText,
+                            toolCalls = calls,
+                            reasoningDetails = com.kutu.chat.data.api.ThoughtSignatures.toArray(stepReasoningDetails),
+                        ),
+                    )
                 } else {
                     conversation.add(ChatMessageDto(role = "assistant", content = rawStepText))
                 }
@@ -1512,6 +1523,8 @@ class ChatEngine(
 
     private class ToolCallAccumulator {
         var id: String = ""
+        /** Gemini düşünce imzası (`extra_content`); genelde çağrının ilk parçasında gelir. */
+        var extraContent: kotlinx.serialization.json.JsonObject? = null
         val name = StringBuilder()
         val arguments = StringBuilder()
     }
@@ -1530,6 +1543,7 @@ class ChatEngine(
         }
         val acc = accs.getOrPut(key) { ToolCallAccumulator() }
         if (incomingId.isNotBlank()) acc.id = incomingId
+        delta.extraContent?.let { acc.extraContent = it }
         val nameDelta = delta.function?.name.orEmpty()
         if (nameDelta.isNotBlank()) {
             val merged = com.kutu.chat.domain.agent.ToolCallRepair.mergeNameDelta(acc.name.toString(), nameDelta)
@@ -1795,6 +1809,7 @@ class ChatEngine(
             }
             val textBuf = StringBuilder()
             val callAccs = LinkedHashMap<Int, ToolCallAccumulator>()
+            val subDetails = ArrayList<kotlinx.serialization.json.JsonObject>()
             val req = ChatRequest(
                 model = chosenRef.model,
                 messages = conv,
@@ -1812,6 +1827,7 @@ class ChatEngine(
                     if (ev is StreamEvent.Chunk) {
                         ev.usage?.let { usage = it }
                         if (ev.content.isNotEmpty()) textBuf.append(ev.content)
+                        ev.reasoningDetails?.let { com.kutu.chat.data.api.ThoughtSignatures.mergeDetails(subDetails, it) }
                         for (d in ev.toolCallDeltas) accumulateToolDelta(callAccs, d)
                     }
                 }
@@ -1831,13 +1847,13 @@ class ChatEngine(
             val stepText = textBuf.toString().trim()
             val calls = callAccs.entries.sortedBy { it.key }.mapIndexedNotNull { idx, (_, acc) ->
                 val fn = com.kutu.chat.domain.agent.ToolCallRepair.normalizeToolName(acc.name.toString(), subTools.map { it.function.name })
-                if (fn.isEmpty()) null else ToolCallDto(acc.id.ifBlank { "sub_${step}_$idx" }, function = ToolCallFunctionDto(fn, acc.arguments.toString()))
+                if (fn.isEmpty()) null else ToolCallDto(acc.id.ifBlank { "sub_${step}_$idx" }, function = ToolCallFunctionDto(fn, acc.arguments.toString()), extraContent = acc.extraContent)
             }.distinctBy { it.id }
             if (calls.isEmpty()) {
                 finalReport = stepText
                 break
             }
-            conv.add(ChatMessageDto(role = "assistant", content = stepText, toolCalls = calls))
+            conv.add(ChatMessageDto(role = "assistant", content = stepText, toolCalls = calls, reasoningDetails = com.kutu.chat.data.api.ThoughtSignatures.toArray(subDetails)))
             for (c in calls) {
                 val prepared = subExecutor.prepare(c.id, c.function.name, c.function.arguments)
                 val out = if (prepared.mutating) {
