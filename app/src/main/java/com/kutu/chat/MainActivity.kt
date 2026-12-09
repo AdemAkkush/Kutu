@@ -44,15 +44,25 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     /** Başka uygulamalardan "Paylaş → Kutu" ile gelen içerik; sohbet ekranı tüketir. */
     private val shared = MutableStateFlow<SharedContent?>(null)
+    /** Bildirime dokunulunca açılacak sohbet. */
+    private val openChat = MutableStateFlow<Long?>(null)
+
+    private fun chatIdFrom(intent: Intent?): Long? =
+        intent?.takeIf { it.action == AgentNotifier.ACTION_OPEN_CHAT }
+            ?.getLongExtra(AgentNotifier.EXTRA_CHAT_ID, -1L)?.takeIf { it >= 0 }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         shared.value = SharedContent.from(intent)
+        chatIdFrom(intent)?.let { openChat.value = it }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) shared.value = SharedContent.from(intent)
+        if (savedInstanceState == null) {
+            shared.value = SharedContent.from(intent)
+            openChat.value = chatIdFrom(intent)
+        }
         enableEdgeToEdge()
         val container = (application as KutuApp).container
         val factory = viewModelFactory {
@@ -68,7 +78,7 @@ class MainActivity : ComponentActivity() {
             val settings by container.settings.settings.collectAsStateWithLifecycle()
             KutuTheme(settings.theme, settings.dynamicColor) {
                 Surface(color = MaterialTheme.colorScheme.background) {
-                    AppRoot(factory, shared)
+                    AppRoot(factory, shared, openChat)
                 }
             }
         }
@@ -89,7 +99,11 @@ data class SharedContent(val text: String?, val uris: List<Uri>) {
 }
 
 @Composable
-private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, shared: MutableStateFlow<SharedContent?>) {
+private fun AppRoot(
+    factory: androidx.lifecycle.ViewModelProvider.Factory,
+    shared: MutableStateFlow<SharedContent?>,
+    openChat: MutableStateFlow<Long?>,
+) {
     val nav = rememberNavController()
     val chatVm: ChatViewModel = viewModel(factory = factory)
     val incoming by shared.collectAsStateWithLifecycle()
@@ -97,6 +111,14 @@ private fun AppRoot(factory: androidx.lifecycle.ViewModelProvider.Factory, share
         incoming?.let {
             chatVm.receiveShared(it.text, it.uris)
             shared.value = null
+            nav.popBackStack("main", inclusive = false)
+        }
+    }
+    val openChatId by openChat.collectAsStateWithLifecycle()
+    LaunchedEffect(openChatId) {
+        openChatId?.let {
+            chatVm.openChat(it)
+            openChat.value = null
             nav.popBackStack("main", inclusive = false)
         }
     }

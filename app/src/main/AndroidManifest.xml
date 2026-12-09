@@ -60,6 +60,10 @@
             </intent-filter>
         </activity>
 
+        <receiver
+            android:name=".NotificationActionReceiver"
+            android:exported="false" />
+
         <service
             android:name=".GenerationService"
             android:exported="false"

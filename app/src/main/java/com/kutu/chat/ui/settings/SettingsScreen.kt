@@ -681,6 +681,9 @@ private fun AgentSubPage(settings: AppSettings, vm: SettingsViewModel, onPickFal
         ToggleRow("Yeni projelerde otonom mod (onay sormadan uygula)", settings.agentAutoApproveDefault) { v ->
             vm.update { it.copy(agentAutoApproveDefault = v) }
         }
+        ToggleRow("Arka planda bildir (görev bitince, onay beklerken)", settings.taskNotifications) { v ->
+            vm.update { it.copy(taskNotifications = v) }
+        }
         ToggleRow("Otomatik Repo Haritası (dosya & sembol indeksi)", settings.repoMapEnabled) { v ->
             vm.update { it.copy(repoMapEnabled = v) }
         }

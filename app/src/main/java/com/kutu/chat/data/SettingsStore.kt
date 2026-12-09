@@ -76,6 +76,8 @@ data class AppSettings(
     val dynamicColor: Boolean = false,
     /** Yeni kodlama ajanı sohbetlerinde varsayılan olarak otonom mod açık başlasın mı? */
     val agentAutoApproveDefault: Boolean = false,
+    /** Uygulama arka plandayken görev bitince / onay beklerken bildirim göster. */
+    val taskNotifications: Boolean = true,
     /** Kodlama ajanının tek istekte yapabileceği en fazla araç/düşünme adımı (0 = sınırsız, üst koruma 500). */
     val agentMaxSteps: Int = 50,
     /** Ajan döngüsünde her istekte gönderilen bağlamın token bütçesi (araç tanımları hariç); 0 = sınırsız. */
@@ -235,6 +237,7 @@ class SettingsStore(private val context: Context) {
             memoryProvider = prefs.getString("memoryProvider", d.memoryProvider) ?: d.memoryProvider,
             dynamicColor = prefs.getBoolean("dynamicColor", d.dynamicColor),
             agentAutoApproveDefault = prefs.getBoolean("agentAutoApproveDefault", d.agentAutoApproveDefault),
+            taskNotifications = prefs.getBoolean("taskNotifications", d.taskNotifications),
             agentMaxSteps = prefs.getInt("agentMaxSteps", d.agentMaxSteps).let { if (it <= 0) 0 else it.coerceIn(5, 300) },
             agentLazyTools = prefs.getBoolean("agentLazyTools", d.agentLazyTools),
             agentFallback = prefs.getString("agentFallback", d.agentFallback) ?: d.agentFallback,
@@ -271,6 +274,7 @@ class SettingsStore(private val context: Context) {
             .putString("memoryProvider", s.memoryProvider)
             .putBoolean("dynamicColor", s.dynamicColor)
             .putBoolean("agentAutoApproveDefault", s.agentAutoApproveDefault)
+            .putBoolean("taskNotifications", s.taskNotifications)
             .putInt("agentMaxSteps", s.agentMaxSteps)
             .putInt("agentContextTokens", s.agentContextTokens)
             .putBoolean("agentLazyTools", s.agentLazyTools)

@@ -51,11 +51,13 @@ class AppContainer(val app: Application) {
     val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux, skills, mcp, adb, memoryMeta, termuxMirror).also { eng ->
         session.getPlanModes().forEach { eng.setPlanMode(it, true) }
     }
+    val notifier = AgentNotifier(app, engine, db, settings, scope)
     val backup = BackupManager(db, attachments)
     val speaker by lazy { Speaker(app, settings, scope, AiSpeech(RivaTtsService(), settings)) }
 
     init {
         scope.launch { engine.recoverInterrupted() }
+        notifier.start()
         scope.launch {
             engine.planModes.collectLatest { session.savePlanModes(it) }
         }
