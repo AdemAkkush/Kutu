@@ -117,6 +117,7 @@ class ChatEngine(
     private val adbBridge: com.kutu.chat.domain.agent.AdbBridge? = null,
     private val memoryMeta: com.kutu.chat.data.MemoryMetaStore? = null,
     private val termuxMirror: com.kutu.chat.domain.agent.TermuxMirror? = null,
+    private val spendLedger: com.kutu.chat.data.SpendLedger? = null,
 ) {
     private val chats = db.chatDao()
     private val messages = db.messageDao()
@@ -186,6 +187,7 @@ class ChatEngine(
         chats.delete(chatId)
         attachmentStore.delete(files)
         runCatching { checkpoints?.deleteForChat(chatId) }
+        spendLedger?.forgetChat(chatId)
     }
 
     /**
@@ -201,6 +203,7 @@ class ChatEngine(
         chats.touch(chatId, System.currentTimeMillis())
         attachmentStore.delete(files)
         runCatching { checkpoints?.deleteForChat(chatId) }
+        spendLedger?.forgetChat(chatId)
         return count
     }
 
@@ -748,6 +751,9 @@ class ChatEngine(
         var autoApprove = chat.agentAutoApprove
         val unlimitedSteps = settings.agentMaxSteps <= 0
         val maxSteps = if (unlimitedSteps) 500 else settings.agentMaxSteps.coerceIn(5, 300)
+        // Harcama defterine adım adım işlenen kısım; sınır kontrolü diğer sohbetlerin harcamasını da görür.
+        var recordedSpend = com.kutu.chat.data.Spend()
+        var spendWarned = false
 
         val placeholder = MessageEntity(
             chatId = chatId,
@@ -979,6 +985,28 @@ class ChatEngine(
 
             for (step in 1..maxSteps) {
                 currentStep = step
+                val ledger = spendLedger
+                if (ledger != null) {
+                    val nowSpend = com.kutu.chat.data.Spend(meter.total, meter.cost)
+                    ledger.record(chatId, com.kutu.chat.data.Spend(nowSpend.tokens - recordedSpend.tokens, nowSpend.cost - recordedSpend.cost))
+                    recordedSpend = nowSpend
+                    val live = settingsStore.settings.value
+                    val verdict = com.kutu.chat.data.SpendGuard.evaluate(
+                        com.kutu.chat.data.SpendLimits(live.spendDailyTokens, live.spendChatTokens, live.spendDailyUsd),
+                        day = ledger.day(),
+                        chat = ledger.chat(chatId),
+                    )
+                    if (verdict.level == com.kutu.chat.data.SpendGuard.Level.STOP) {
+                        if (fullText.isNotEmpty()) fullText.append("\n\n")
+                        fullText.append("_${verdict.message} Görev durduruldu. Sınırı Ayarlar → Ajan → Harcama bölümünden değiştirebilirsiniz._")
+                        break
+                    }
+                    if (verdict.level == com.kutu.chat.data.SpendGuard.Level.WARN && !spendWarned) {
+                        spendWarned = true
+                        if (fullText.isNotEmpty()) fullText.append("\n\n")
+                        fullText.append("_Uyarı: ${verdict.message}_")
+                    }
+                }
                 liveStepText = ""
                 liveStepReasoning = ""
                 val wantedDefs = activeToolDefs()
@@ -1595,6 +1623,7 @@ class ChatEngine(
                         it.copy(status = ToolStatus.REJECTED, output = it.output.ifBlank { "Durduruldu." })
                     } else it
                 }
+                spendLedger?.record(chatId, com.kutu.chat.data.Spend(meter.total - recordedSpend.tokens, meter.cost - recordedSpend.cost))
                 current = current.copy(toolEvents = AgentToolEvents.encode(settled))
                 finish(chatId, current, combinedText(), combinedReasoning(), error = null)
                 _generations.update { it - chatId }
@@ -1621,6 +1650,8 @@ class ChatEngine(
                         "Ayarlar'dan maksimum yanıt uzunluğunu artırın ya da düşünmeyen bir model seçin."
             }
         }
+        spendLedger?.record(chatId, com.kutu.chat.data.Spend(meter.total - recordedSpend.tokens, meter.cost - recordedSpend.cost))
+        recordedSpend = com.kutu.chat.data.Spend(meter.total, meter.cost)
         current = current.copy(
             durationMs = System.currentTimeMillis() - startedAt,
             firstTokenMs = firstTokenMs,

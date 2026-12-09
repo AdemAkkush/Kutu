@@ -48,7 +48,8 @@ class AppContainer(val app: Application) {
     val skills = SkillManager(app)
     val mcp = McpClient()
     val termuxMirror = com.kutu.chat.domain.agent.TermuxMirror(termux, java.io.File(app.filesDir, "termux-mirrors"))
-    val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux, skills, mcp, adb, memoryMeta, termuxMirror).also { eng ->
+    val spend = com.kutu.chat.data.SpendLedger(app)
+    val engine = ChatEngine(db, api, settings, attachments, scope, workspaces::open, checkpoints, github, termux, skills, mcp, adb, memoryMeta, termuxMirror, spend).also { eng ->
         session.getPlanModes().forEach { eng.setPlanMode(it, true) }
     }
     val notifier = AgentNotifier(app, engine, db, settings, scope)

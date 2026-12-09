@@ -78,6 +78,10 @@ data class AppSettings(
     val agentAutoApproveDefault: Boolean = false,
     /** Uygulama arka plandayken görev bitince / onay beklerken bildirim göster. */
     val taskNotifications: Boolean = true,
+    /** Ajan harcama sınırları (0 = kapalı): günlük token, sohbet başına token, günlük USD. */
+    val spendDailyTokens: Long = 0,
+    val spendChatTokens: Long = 0,
+    val spendDailyUsd: Double = 0.0,
     /** Kodlama ajanının tek istekte yapabileceği en fazla araç/düşünme adımı (0 = sınırsız, üst koruma 500). */
     val agentMaxSteps: Int = 50,
     /** Ajan döngüsünde her istekte gönderilen bağlamın token bütçesi (araç tanımları hariç); 0 = sınırsız. */
@@ -238,6 +242,9 @@ class SettingsStore(private val context: Context) {
             dynamicColor = prefs.getBoolean("dynamicColor", d.dynamicColor),
             agentAutoApproveDefault = prefs.getBoolean("agentAutoApproveDefault", d.agentAutoApproveDefault),
             taskNotifications = prefs.getBoolean("taskNotifications", d.taskNotifications),
+            spendDailyTokens = prefs.getLong("spendDailyTokens", d.spendDailyTokens),
+            spendChatTokens = prefs.getLong("spendChatTokens", d.spendChatTokens),
+            spendDailyUsd = prefs.getFloat("spendDailyUsd", d.spendDailyUsd.toFloat()).toDouble(),
             agentMaxSteps = prefs.getInt("agentMaxSteps", d.agentMaxSteps).let { if (it <= 0) 0 else it.coerceIn(5, 300) },
             agentLazyTools = prefs.getBoolean("agentLazyTools", d.agentLazyTools),
             agentFallback = prefs.getString("agentFallback", d.agentFallback) ?: d.agentFallback,
@@ -275,6 +282,9 @@ class SettingsStore(private val context: Context) {
             .putBoolean("dynamicColor", s.dynamicColor)
             .putBoolean("agentAutoApproveDefault", s.agentAutoApproveDefault)
             .putBoolean("taskNotifications", s.taskNotifications)
+            .putLong("spendDailyTokens", s.spendDailyTokens)
+            .putLong("spendChatTokens", s.spendChatTokens)
+            .putFloat("spendDailyUsd", s.spendDailyUsd.toFloat())
             .putInt("agentMaxSteps", s.agentMaxSteps)
             .putInt("agentContextTokens", s.agentContextTokens)
             .putBoolean("agentLazyTools", s.agentLazyTools)

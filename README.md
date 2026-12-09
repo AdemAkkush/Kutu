@@ -34,6 +34,16 @@ Ayarlar → **API Sağlayıcıları → Qwen4 (ev bilgisayarı)**: bilgisayarda 
 - **Bağlantıyı sına** sorunu adım adım gösterir: adres → bilgisayara ulaşma (Tailscale/uyku) → anahtar → model → sohbet uç noktası.
 - Bilgisayar tarafı: `~/.local/share/qwen4-ag/proxy.py` (anahtarlı aracı, `/kontrol/*` uç noktaları), `qwen4-ag.service` (açıkken uyku engellenir).
 
+### Ajan döngüsü ve dayanıklılık (1.7)
+
+- **Derle → kur → dene:** `android_run` aracı projeyi Termux'ta derler, APK'yı ADB ile kurar, açar ve çökme olursa logcat yığınını getirir; derleme hatasında yalnızca hata satırları döner. Proje kontrolleri → "Derle ve telefonda dene".
+- **Yedek model:** görev ortasında model hata verirse (kota, sunucu hatası, kaldırılmış model) ajan yedek modelle kaldığı yerden sürer. Ayarlar → Ajan → Model Dayanıklılığı'ndan bir modeli akış, araç çağırma ve görsel girdi için sınayabilirsiniz.
+- **Turu incele:** bir turda değişen tüm dosyalar tek sayfada (tur öncesi → şimdi farkı); "Hepsini geri al" ya da bağlı depoya "Onayla ve gönder".
+- **Bildirimler:** uygulama arka plandayken görev bitince ya da ajan onay beklerken bildirim gelir; onay bildirimden verilebilir.
+- **Harcama sınırı:** günlük ve sohbet başına token, günlük dolar sınırı; %80'de uyarı, aşılınca görev durur. Ayarlar → Ajan → Harcama'da bugün / 7 gün / 30 gün özeti ve en çok harcayan sohbetler.
+- **Gemini düzeltmesi:** araç çağrılarında "thought_signature eksik" (400) hatası giderildi.
+- **Yeni ücretsiz sağlayıcılar:** Z.AI (GLM Flash), SambaNova, Cloudflare Workers AI, Cohere, LLM7; listede "Ücretsiz" rozeti.
+
 ### Termux ve sade sohbet ekranı (1.6)
 
 - **Tek dokunuşla kurulum/güncelleme:** Ayarlar → Termux'taki tanılamada kırmızı her adımın yanında düzeltme düğmesi var (köprüyü kur/güncelle, depolama izni).

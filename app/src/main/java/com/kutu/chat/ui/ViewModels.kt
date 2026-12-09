@@ -992,6 +992,28 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     val settings: StateFlow<AppSettings> = c.settings.settings
     val modelsState: StateFlow<ModelsState> = c.models.state
 
+    // ---- Harcama özeti ----
+    data class SpendSummary(
+        val today: com.kutu.chat.data.Spend,
+        val week: com.kutu.chat.data.Spend,
+        val month: com.kutu.chat.data.Spend,
+        val days: List<Pair<java.time.LocalDate, com.kutu.chat.data.Spend>>,
+        val topChats: List<Pair<String, com.kutu.chat.data.Spend>>,
+    )
+
+    var spendSummary by mutableStateOf<SpendSummary?>(null)
+        private set
+
+    fun loadSpend() {
+        viewModelScope.launch {
+            val ledger = c.spend
+            val top = ledger.topChats(5).map { (id, s) ->
+                (c.db.chatDao().get(id)?.title?.takeIf { it.isNotBlank() } ?: "Sohbet #$id") to s
+            }
+            spendSummary = SpendSummary(ledger.day(), ledger.range(7), ledger.range(30), ledger.lastDays(7), top)
+        }
+    }
+
     // ---- Model sınama ----
     var probeRef by mutableStateOf<com.kutu.chat.domain.ModelRef?>(null)
         private set

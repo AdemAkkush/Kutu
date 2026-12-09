@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Notes
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Cancel
@@ -85,6 +86,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.background
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -620,8 +622,82 @@ private fun GenerationSubPage(settings: AppSettings, vm: SettingsViewModel) {
 }
 
 @Composable
+private fun SpendCard(settings: AppSettings, vm: SettingsViewModel) {
+    LaunchedEffect(Unit) { vm.loadSpend() }
+    val summary = vm.spendSummary
+    val G = com.kutu.chat.data.SpendGuard
+    fun line(s: com.kutu.chat.data.Spend) = G.fmt(s.tokens) + " token" + if (s.cost > 0) " · $" + G.usd(s.cost) else ""
+    SettingsCard("Harcama", Icons.Default.Speed) {
+        if (summary != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                listOf("Bugün" to summary.today, "7 gün" to summary.week, "30 gün" to summary.month).forEach { (label, s) ->
+                    Column {
+                        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(G.fmt(s.tokens), style = MaterialTheme.typography.titleMedium)
+                        if (s.cost > 0) Text("$" + G.usd(s.cost), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            val peak = summary.days.maxOfOrNull { it.second.tokens }?.coerceAtLeast(1) ?: 1
+            Row(
+                modifier = Modifier.fillMaxWidth().height(44.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                summary.days.reversed().forEach { (day, s) ->
+                    Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .height((30f * s.tokens / peak).coerceAtLeast(2f).dp)
+                                .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = if (s.tokens > 0) 0.85f else 0.2f)),
+                        )
+                        Text(day.dayOfMonth.toString(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            if (summary.topChats.isNotEmpty()) {
+                Text("En çok harcayan sohbetler", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                summary.topChats.forEach { (title, s) ->
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(line(s), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        Text(
+            "Sınıra yaklaşınca (%80) ajan uyarır, aşılınca görevi durdurur. Dolar tutarı yalnızca maliyet bildiren sağlayıcılarda (ör. OpenRouter) izlenir.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text("Günlük token sınırı", style = MaterialTheme.typography.labelLarge)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0L to "Kapalı", 1_000_000L to "1M", 5_000_000L to "5M", 20_000_000L to "20M", 50_000_000L to "50M").forEach { (v, label) ->
+                FilterChip(selected = settings.spendDailyTokens == v, onClick = { vm.update { it.copy(spendDailyTokens = v) } }, label = { Text(label) })
+            }
+        }
+        Text("Sohbet başına token sınırı", style = MaterialTheme.typography.labelLarge)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0L to "Kapalı", 500_000L to "500K", 2_000_000L to "2M", 10_000_000L to "10M").forEach { (v, label) ->
+                FilterChip(selected = settings.spendChatTokens == v, onClick = { vm.update { it.copy(spendChatTokens = v) } }, label = { Text(label) })
+            }
+        }
+        Text("Günlük dolar sınırı", style = MaterialTheme.typography.labelLarge)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(0.0 to "Kapalı", 0.5 to "$0.50", 2.0 to "$2", 10.0 to "$10").forEach { (v, label) ->
+                FilterChip(selected = settings.spendDailyUsd == v, onClick = { vm.update { it.copy(spendDailyUsd = v) } }, label = { Text(label) })
+            }
+        }
+    }
+}
+
+@Composable
 private fun AgentSubPage(settings: AppSettings, vm: SettingsViewModel, onPickFallback: () -> Unit = {}, onPickProbe: () -> Unit = {}) {
     val context = LocalContext.current
+
+    SpendCard(settings, vm)
 
     SettingsCard("Model Dayanıklılığı", Icons.Default.Tune) {
         Text(
