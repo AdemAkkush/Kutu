@@ -39,7 +39,7 @@ class CapabilitiesTest {
 
     @Test fun pickerHidesEveryUnusableModelAndKeepsEveryWorkingOne() {
         val all = (list("working") + list("dead") + list("timeouts")).map { Capabilities.describe(it, catalog) }
-        val shown = com.kutu.chat.ui.components.usableModels(all, unavailable = emptySet()).map { it.id }.toSet()
+        val shown = com.kutu.chat.ui.components.usableModels(all, unavailable = emptySet(), today = java.time.LocalDate.of(2026, 7, 1)).map { it.id }.toSet()
         list("working").forEach { assertTrue("çalışan model gizlenmemeli: $it", it in shown) }
         list("dead").forEach { assertFalse("çalışmayan model görünmemeli: $it", it in shown) }
         // Çalışırken hata alınan model de (404/410 öğrenildi) kaybolur.

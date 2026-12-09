@@ -72,3 +72,20 @@ class ThoughtSignatureTest {
         assertNotNull(details[1].jsonObject["data"])
     }
 }
+
+class ProvidersFreeTierTest {
+    @Test fun cloudflareUrlUsesAccountIdAndNeedsIt() {
+        val s = com.kutu.chat.data.AppSettings(providerKeys = mapOf("cloudflare" to "tok"))
+        org.junit.Assert.assertFalse("cloudflare" in s.configuredProviders)
+        val withId = s.copy(cloudflareAccountId = "abc123")
+        org.junit.Assert.assertTrue("cloudflare" in withId.configuredProviders)
+        assertEquals("https://api.cloudflare.com/client/v4/accounts/abc123/ai/v1", withId.forProvider("cloudflare").baseUrl)
+    }
+
+    @Test fun newProvidersParseAsModelRefs() {
+        val r = com.kutu.chat.domain.ModelRef.parse("cloudflare:@cf/openai/gpt-oss-120b")
+        assertEquals("cloudflare", r.provider); assertEquals("@cf/openai/gpt-oss-120b", r.model)
+        assertEquals("zai", com.kutu.chat.domain.ModelRef.parse("zai:glm-4.7-flash").provider)
+        org.junit.Assert.assertTrue(com.kutu.chat.domain.Providers.presets.filter { it.free }.size >= 9)
+    }
+}

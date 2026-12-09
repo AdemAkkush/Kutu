@@ -65,6 +65,8 @@ data class AppSettings(
     val providerKeys: Map<String, String> = emptyMap(),
     /** "Özel / yerel sunucu" sağlayıcısının adresi. */
     val customBaseUrl: String = "",
+    /** Cloudflare Workers AI hesap kimliği (adres bunu içerir). */
+    val cloudflareAccountId: String = "",
     /** Qwen4 aracısının adresi (örn. http://100.64.0.5:8091); anahtar [providerKeys]["qwen4"]. */
     val qwen4Url: String = "",
     /** Varsayılan sohbet ve arka plan modellerinin sağlayıcıları. */
@@ -117,6 +119,7 @@ data class AppSettings(
         Providers.NVIDIA -> baseUrl
         Providers.CUSTOM -> customBaseUrl
         Providers.QWEN4 -> com.kutu.chat.data.api.Qwen4Control.apiBase(qwen4Url)
+        Providers.CLOUDFLARE -> Providers.byId(provider)!!.baseUrl.replace("{account}", cloudflareAccountId.trim())
         else -> Providers.byId(provider)?.baseUrl.orEmpty()
     }
 
@@ -126,6 +129,7 @@ data class AppSettings(
             when (it) {
                 Providers.CUSTOM -> customBaseUrl.isNotBlank()
                 Providers.QWEN4 -> qwen4Url.isNotBlank() && keyFor(it).isNotBlank()
+                Providers.CLOUDFLARE -> cloudflareAccountId.isNotBlank() && keyFor(it).isNotBlank()
                 else -> keyFor(it).isNotBlank()
             }
         }
@@ -223,6 +227,7 @@ class SettingsStore(private val context: Context) {
             providerKeys = Providers.presets.map { it.id }.filter { it != Providers.NVIDIA }
                 .associateWith { readProviderKey(it) }.filterValues { it.isNotBlank() },
             customBaseUrl = prefs.getString("customBaseUrl", "") ?: "",
+            cloudflareAccountId = prefs.getString("cloudflareAccountId", "") ?: "",
             qwen4Url = prefs.getString("qwen4Url", "") ?: "",
             defaultProvider = prefs.getString("defaultProvider", d.defaultProvider) ?: d.defaultProvider,
             memoryProvider = prefs.getString("memoryProvider", d.memoryProvider) ?: d.memoryProvider,
@@ -257,6 +262,7 @@ class SettingsStore(private val context: Context) {
         writeProviderKeys(s.providerKeys)
         prefs.edit()
             .putString("customBaseUrl", s.customBaseUrl)
+            .putString("cloudflareAccountId", s.cloudflareAccountId)
             .putString("qwen4Url", s.qwen4Url)
             .putString("defaultProvider", s.defaultProvider)
             .putString("memoryProvider", s.memoryProvider)

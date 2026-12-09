@@ -50,7 +50,14 @@ class ModelsRepository(
         _state.update { it.copy(loading = true, error = null, loadingProviders = it.loadingProviders + provider, errors = it.errors - provider) }
         var failure: String? = null
         try {
-            val models = api.listModels(settings.settings.value.forProvider(provider))
+            val def = Providers.byId(provider)
+            val models = try {
+                api.listModels(settings.settings.value.forProvider(provider))
+            } catch (e: ApiException) {
+                // /models desteklemeyen sağlayıcılar: anahtar hatası değilse önerilen listeyi kullan.
+                if (def == null || def.fallbackModels.isEmpty() || e.code == 401 || e.code == 403) throw e
+                def.fallbackModels
+            }.ifEmpty { def?.fallbackModels.orEmpty() }
             settings.saveModels(models, provider)
             if (provider == Providers.NVIDIA) {
                 val catalog = loadCatalog()

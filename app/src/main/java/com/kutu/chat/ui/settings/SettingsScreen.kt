@@ -512,7 +512,14 @@ private fun ProvidersSubPage(
             ) {
                 ProviderDot(def.id, 12.dp)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(def.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(def.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        if (def.free) {
+                            Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                                Text("Ücretsiz", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+                            }
+                        }
+                    }
                     Text(
                         when {
                             def.id in modelsState.loadingProviders -> "Bağlanıyor…"
@@ -1544,7 +1551,11 @@ private fun ProviderDialog(id: String, vm: SettingsViewModel, onDismiss: () -> U
         if (id == Providers.NVIDIA) it.copy(apiKey = v) else it.copy(providerKeys = if (v.isBlank()) it.providerKeys - id else it.providerKeys + (id to v))
     }
     val loading = id in modelsState.loadingProviders
-    val canTest = if (id == Providers.CUSTOM) settings.customBaseUrl.isNotBlank() else key.isNotBlank()
+    val canTest = when {
+        id == Providers.CUSTOM -> settings.customBaseUrl.isNotBlank()
+        def.needsAccountId -> key.isNotBlank() && settings.cloudflareAccountId.isNotBlank()
+        else -> key.isNotBlank()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1552,6 +1563,16 @@ private fun ProviderDialog(id: String, vm: SettingsViewModel, onDismiss: () -> U
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Text(def.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (def.needsAccountId) {
+                    OutlinedTextField(
+                        value = settings.cloudflareAccountId,
+                        onValueChange = { v -> vm.update { it.copy(cloudflareAccountId = v.trim()) } },
+                        label = { Text("Hesap kimliği (Account ID)") },
+                        placeholder = { Text("Cloudflare panelinin sağ tarafında") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 if (id == Providers.CUSTOM) {
                     OutlinedTextField(
                         value = settings.customBaseUrl,
