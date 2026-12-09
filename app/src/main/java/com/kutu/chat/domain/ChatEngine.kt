@@ -27,6 +27,7 @@ import com.kutu.chat.domain.agent.AgentToolEvents
 import com.kutu.chat.domain.agent.AgentToolExecutor
 import com.kutu.chat.domain.agent.AgentToolRecord
 import com.kutu.chat.domain.agent.AgentTools
+import com.kutu.chat.domain.agent.DiffUtil
 import com.kutu.chat.domain.agent.ApprovalDecision
 import com.kutu.chat.domain.agent.McpClient
 import com.kutu.chat.domain.agent.McpRemoteTool
@@ -41,6 +42,8 @@ import com.kutu.chat.domain.agent.RepoMapBuilder
 import com.kutu.chat.domain.agent.SkillManager
 import com.kutu.chat.domain.agent.TermuxBridge
 import com.kutu.chat.domain.agent.ToolStatus
+import com.kutu.chat.domain.agent.TurnFileChange
+import com.kutu.chat.domain.agent.TurnReview
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -280,6 +283,93 @@ class ChatEngine(
         list[idx] = rec.copy(status = ToolStatus.UNDONE)
         messages.update(msg.copy(toolEvents = AgentToolEvents.encode(list)))
         "Geri alındı: ${cp.summary}"
+    }
+
+    /**
+     * Bir asistan turunda değişen tüm dosyaları tek listede döndürür: her dosyanın tur öncesi hâli
+     * (ilk yedek) ile şu anki hâli arasındaki birleşik fark.
+     */
+    suspend fun turnChanges(chatId: Long, messageId: Long): Result<TurnReview> = runCatching {
+        val chat = chats.get(chatId) ?: error("Sohbet bulunamadı.")
+        val opener = workspaceOpener ?: error("Çalışma alanı yöneticisi kullanılamıyor.")
+        val cpStore = checkpoints ?: error("Geri alma deposu kullanılamıyor.")
+        if (chat.workspaceUri.isBlank()) error("Bu sohbette bağlı çalışma alanı yok.")
+        val msg = messages.get(messageId) ?: error("Mesaj bulunamadı.")
+        val records = AgentToolEvents.parse(msg.toolEvents)
+            .filter { it.checkpointId.isNotBlank() && it.status != ToolStatus.UNDONE }
+        val backend = opener(chat.workspaceUri)
+        val originals = LinkedHashMap<String, com.kutu.chat.data.workspace.FileSnapshot>()
+        for (rec in records) {
+            val cp = cpStore.get(chatId, rec.checkpointId) ?: continue
+            if (cp.undone) continue
+            cp.snapshots.forEach { snap -> originals.putIfAbsent(snap.path, snap) }
+        }
+        val files = originals.values.mapNotNull { snap ->
+            val before = if (snap.existed) {
+                runCatching { String(java.util.Base64.getDecoder().decode(snap.base64Content), Charsets.UTF_8) }.getOrNull()
+            } else null
+            val nowExists = backend.exists(snap.path) && !backend.isDirectory(snap.path)
+            val after = if (nowExists) runCatching { backend.readFile(snap.path) }.getOrNull() else null
+            if (snap.existed == nowExists && before == after) return@mapNotNull null
+            val diff = DiffUtil.unified(snap.path, before, after)
+            TurnFileChange(
+                path = snap.path,
+                kind = when {
+                    !snap.existed -> TurnFileChange.Kind.ADDED
+                    !nowExists -> TurnFileChange.Kind.DELETED
+                    else -> TurnFileChange.Kind.MODIFIED
+                },
+                diff = diff.unified,
+                added = diff.added,
+                removed = diff.removed,
+            )
+        }
+        TurnReview(
+            files = files.sortedBy { it.path },
+            undoableSteps = records.size,
+            canPush = githubSync?.getLink(chat.workspaceUri) != null,
+        )
+    }
+
+    /** Turdaki tüm dosya değişikliklerini sondan başa geri alır. */
+    suspend fun undoTurn(chatId: Long, messageId: Long): Result<String> = runCatching {
+        val chat = chats.get(chatId) ?: error("Sohbet bulunamadı.")
+        val opener = workspaceOpener ?: error("Çalışma alanı yöneticisi kullanılamıyor.")
+        val cpStore = checkpoints ?: error("Geri alma deposu kullanılamıyor.")
+        if (chat.workspaceUri.isBlank()) error("Bu sohbette bağlı çalışma alanı yok.")
+        if (isGenerating(chatId)) error("Ajan çalışırken geri alınamaz; önce durdurun.")
+        val msg = messages.get(messageId) ?: error("Mesaj bulunamadı.")
+        val list = AgentToolEvents.parse(msg.toolEvents).toMutableList()
+        val backend = opener(chat.workspaceUri)
+        var count = 0
+        for (i in list.indices.reversed()) {
+            val rec = list[i]
+            if (rec.checkpointId.isBlank() || rec.status == ToolStatus.UNDONE) continue
+            cpStore.undo(chatId, rec.checkpointId, backend)
+            list[i] = rec.copy(status = ToolStatus.UNDONE)
+            count++
+        }
+        if (count == 0) error("Geri alınacak değişiklik yok.")
+        messages.update(msg.copy(toolEvents = AgentToolEvents.encode(list)))
+        "$count değişiklik geri alındı."
+    }
+
+    /** Turun değişikliklerini (çalışma alanındaki tüm yerel farklarla birlikte) GitHub'a gönderir. */
+    suspend fun pushTurn(chatId: Long, commitMessage: String): Result<String> = runCatching {
+        val chat = chats.get(chatId) ?: error("Sohbet bulunamadı.")
+        val opener = workspaceOpener ?: error("Çalışma alanı yöneticisi kullanılamıyor.")
+        val sync = githubSync ?: error("GitHub eşitlemesi kullanılamıyor.")
+        if (chat.workspaceUri.isBlank()) error("Bu sohbette bağlı çalışma alanı yok.")
+        sync.getLink(chat.workspaceUri) ?: error("Çalışma alanı bir GitHub deposuna bağlı değil.")
+        val result = sync.push(
+            workspaceUri = chat.workspaceUri,
+            backend = opener(chat.workspaceUri),
+            token = settingsStore.settings.value.githubToken,
+            commitMessage = commitMessage,
+            chatId = chatId,
+            checkpoints = checkpoints,
+        )
+        result.summary
     }
 
     fun send(chatId: Long, text: String, attachments: List<Attachment> = emptyList()) {

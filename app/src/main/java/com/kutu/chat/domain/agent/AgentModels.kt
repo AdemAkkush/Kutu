@@ -197,3 +197,21 @@ object PromptToolProtocol {
     fun formatToolResult(call: ToolCallDto, result: String): String =
         "<tool_result name=\"${call.function.name}\" id=\"${call.id}\">\n$result\n</tool_result>"
 }
+
+/** Bir asistan turunda değişen tek dosya (tur öncesi → şimdi). */
+data class TurnFileChange(
+    val path: String,
+    val kind: Kind,
+    val diff: String,
+    val added: Int,
+    val removed: Int,
+) {
+    enum class Kind { ADDED, MODIFIED, DELETED }
+}
+
+/** Tur inceleme ekranının verisi. */
+data class TurnReview(
+    val files: List<TurnFileChange>,
+    val undoableSteps: Int,
+    val canPush: Boolean,
+)

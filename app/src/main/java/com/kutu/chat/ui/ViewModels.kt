@@ -577,6 +577,59 @@ class ChatViewModel(private val c: AppContainer) : ViewModel() {
         searchQuery = ""
     }
 
+    /** Tur inceleme sayfası için açık mesaj ve yüklenen veri. */
+    var turnReviewMessageId by mutableStateOf<Long?>(null)
+        private set
+    var turnReview by mutableStateOf<com.kutu.chat.domain.agent.TurnReview?>(null)
+        private set
+    var turnReviewBusy by mutableStateOf(false)
+        private set
+    var turnReviewError by mutableStateOf<String?>(null)
+        private set
+
+    fun openTurnReview(messageId: Long) {
+        val id = currentChatId.value ?: return
+        turnReviewMessageId = messageId
+        turnReview = null
+        turnReviewError = null
+        turnReviewBusy = true
+        viewModelScope.launch {
+            c.engine.turnChanges(id, messageId)
+                .onSuccess { turnReview = it }
+                .onFailure { turnReviewError = it.message ?: "İnceleme yüklenemedi." }
+            turnReviewBusy = false
+        }
+    }
+
+    fun closeTurnReview() {
+        turnReviewMessageId = null
+        turnReview = null
+        turnReviewError = null
+    }
+
+    fun undoTurn(onResult: (String) -> Unit) {
+        val id = currentChatId.value ?: return
+        val mid = turnReviewMessageId ?: return
+        turnReviewBusy = true
+        viewModelScope.launch {
+            val res = c.engine.undoTurn(id, mid)
+            turnReviewBusy = false
+            res.onSuccess { closeTurnReview() }
+            onResult(res.getOrElse { "Geri alınamadı: ${it.message}" })
+        }
+    }
+
+    fun pushTurn(commitMessage: String, onResult: (String) -> Unit) {
+        val id = currentChatId.value ?: return
+        turnReviewBusy = true
+        viewModelScope.launch {
+            val res = c.engine.pushTurn(id, commitMessage)
+            turnReviewBusy = false
+            res.onSuccess { closeTurnReview() }
+            onResult(res.getOrElse { "Gönderilemedi: ${it.message}" })
+        }
+    }
+
     fun stopCommand() {
         currentChatId.value?.let { c.engine.stopCommand(it) }
     }

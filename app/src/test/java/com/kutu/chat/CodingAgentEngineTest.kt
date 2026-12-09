@@ -165,6 +165,58 @@ class CodingAgentEngineTest {
         assertEquals(ToolStatus.UNDONE, afterUndo[1].status)
     }
 
+    @Test fun turnReviewListsAllChangedFilesAndUndoTurnRestoresThem() = runBlocking {
+        server.enqueue(
+            sse(
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"edit_file","arguments":"{\"path\":\"Main.kt\",\"old_text\":\"v1\",\"new_text\":\"v2\"}"}}]},"finish_reason":"tool_calls"}]}""",
+            ),
+        )
+        server.enqueue(
+            sse(
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2","type":"function","function":{"name":"edit_file","arguments":"{\"path\":\"Main.kt\",\"old_text\":\"v2\",\"new_text\":\"v3\"}"}}]},"finish_reason":"tool_calls"}]}""",
+            ),
+        )
+        server.enqueue(
+            sse(
+                """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_3","type":"function","function":{"name":"write_file","arguments":"{\"path\":\"Yeni.kt\",\"content\":\"val x = 1\\n\"}"}}]},"finish_reason":"tool_calls"}]}""",
+            ),
+        )
+        server.enqueue(sse("""{"choices":[{"delta":{"content":"Tamam."},"finish_reason":"stop"}]}"""))
+        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"Başlık"}}]}"""))
+
+        val chatId = engine.createChat(
+            model = "test-model",
+            workspaceUri = projectDir.absolutePath,
+            workspaceName = "agent_proj",
+            agentAutoApprove = true,
+        )
+        engine.send(chatId, "Main.kt'yi v3 yap ve Yeni.kt ekle")
+        waitIdle(chatId)
+        assertTrue(File(projectDir, "Main.kt").readText().contains("v3"))
+        assertTrue(File(projectDir, "Yeni.kt").exists())
+
+        val assistant = db.messageDao().list(chatId).last { it.role == ROLE_ASSISTANT }
+        val review = engine.turnChanges(chatId, assistant.id).getOrThrow()
+        assertEquals(listOf("Main.kt", "Yeni.kt"), review.files.map { it.path })
+        val main = review.files.first { it.path == "Main.kt" }
+        assertEquals(com.kutu.chat.domain.agent.TurnFileChange.Kind.MODIFIED, main.kind)
+        // Ara adım (v2) değil, tur öncesi (v1) → şimdi (v3) farkı gösterilir.
+        assertTrue(main.diff, main.diff.contains("-    println(\"v1\")"))
+        assertTrue(main.diff, main.diff.contains("+    println(\"v3\")"))
+        assertEquals(com.kutu.chat.domain.agent.TurnFileChange.Kind.ADDED, review.files[1].kind)
+        assertEquals(3, review.undoableSteps)
+        assertTrue(!review.canPush)
+
+        val res = engine.undoTurn(chatId, assistant.id)
+        assertTrue(res.exceptionOrNull()?.message ?: "", res.isSuccess)
+        assertTrue(File(projectDir, "Main.kt").readText().contains("v1"))
+        assertTrue(!File(projectDir, "Yeni.kt").exists())
+        val after = AgentToolEvents.parse(db.messageDao().get(assistant.id)!!.toolEvents)
+        assertTrue(after.all { it.status == ToolStatus.UNDONE })
+        assertTrue(engine.turnChanges(chatId, assistant.id).getOrThrow().files.isEmpty())
+        assertTrue(engine.undoTurn(chatId, assistant.id).isFailure)
+    }
+
     @Test fun rejectingEditKeepsFileUntouched() = runBlocking {
         server.enqueue(
             sse(

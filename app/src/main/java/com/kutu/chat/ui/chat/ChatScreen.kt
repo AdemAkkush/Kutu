@@ -694,6 +694,17 @@ fun ChatScreen(
         )
     }
 
+    if (vm.turnReviewMessageId != null) {
+        TurnReviewSheet(
+            review = vm.turnReview,
+            busy = vm.turnReviewBusy,
+            error = vm.turnReviewError,
+            onUndoAll = { vm.undoTurn { msg -> scope.launch { snackbar.showSnackbar(msg) } } },
+            onPush = { m -> vm.pushTurn(m) { msg -> scope.launch { snackbar.showSnackbar(msg) } } },
+            onDismiss = vm::closeTurnReview,
+        )
+    }
+
     if (showGitHubSync && activeWorkspace != null) {
         val ws = activeWorkspace!!
         GitHubSyncSheet(
@@ -1272,6 +1283,7 @@ private fun MessageList(
                             onRespondPlan = vm::respondPlan,
                             onUndoTool = { toolId -> vm.undoToolChange(m.id, toolId, onUndoFeedback) },
                             onStopCommand = vm::stopCommand,
+                            onReviewTurn = { vm.openTurnReview(m.id) },
                             onPruneAfter = if (!isLast) { { onPruneAfterMessage(m.id) } } else null,
                             workspaceDir = previewWorkspaceDir,
                             onOpenSettings = onOpenSettings,

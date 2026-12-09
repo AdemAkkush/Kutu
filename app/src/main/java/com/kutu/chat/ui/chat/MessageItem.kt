@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.RateReview
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Speed
@@ -76,6 +77,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -216,6 +219,7 @@ fun AssistantMessage(
     onRespondPlan: (PlanDecision) -> Unit = {},
     onUndoTool: (String) -> Unit = {},
     onStopCommand: (() -> Unit)? = null,
+    onReviewTurn: (() -> Unit)? = null,
     onPruneAfter: (() -> Unit)? = null,
     workspaceDir: java.io.File? = null,
     onOpenSettings: (() -> Unit)? = null,
@@ -307,6 +311,7 @@ fun AssistantMessage(
                 promptTokens = message.promptTokens,
                 cachedTokens = message.cachedTokens,
                 cost = message.cost,
+                onReview = if (canEdit && !streaming) onReviewTurn else null,
             ) { shown ->
             ToolCallList(
                 events = shown,
@@ -823,6 +828,7 @@ private fun AgentStepsSection(
     promptTokens: Long,
     cachedTokens: Long,
     cost: Double,
+    onReview: (() -> Unit)? = null,
     list: @Composable (List<AgentToolRecord>) -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -890,6 +896,24 @@ private fun AgentStepsSection(
             expanded -> list(events)
             streaming -> list(events.takeLast(liveKeep))
             highlight.isNotEmpty() -> list(highlight)
+        }
+        val changeSteps = remember(events) { events.count { it.checkpointId.isNotBlank() && it.status != ToolStatus.UNDONE } }
+        if (onReview != null && changeSteps > 0) {
+            Surface(
+                onClick = onReview,
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.semantics { contentDescription = "Turun değişikliklerini incele" },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Default.RateReview, contentDescription = null, modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
+                    Text("Değişiklikleri incele", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+            }
         }
     }
 }
