@@ -159,7 +159,7 @@ private fun categorizeTool(name: String): ToolCategory = when {
     name in setOf(
         AgentTools.RUN_SHELL, AgentTools.TERMUX_RUN, AgentTools.VERIFY_PROJECT,
         AgentTools.TERMUX_BG_START, AgentTools.TERMUX_BG_LOGS, AgentTools.TERMUX_BG_STOP,
-        AgentTools.ADB_INSTALL, AgentTools.ADB_SHELL, AgentTools.ADB_LOGCAT,
+        AgentTools.ADB_INSTALL, AgentTools.ADB_SHELL, AgentTools.ADB_LOGCAT, AgentTools.ANDROID_RUN,
     ) -> ToolCategory.TERMINAL
     name in setOf(
         AgentTools.GITHUB_STATUS, AgentTools.GITHUB_PULL, AgentTools.GITHUB_PUSH,
@@ -402,7 +402,7 @@ fun ToolCallList(
                         )
                         categorizeTool(record.name) == ToolCategory.TERMINAL -> TerminalToolCard(
                             record = record,
-                            onStop = onStopCommand?.takeIf { record.status == ToolStatus.RUNNING && record.name == AgentTools.TERMUX_RUN },
+                            onStop = onStopCommand?.takeIf { record.status == ToolStatus.RUNNING && (record.name == AgentTools.TERMUX_RUN || record.name == AgentTools.ANDROID_RUN) },
                         )
                         categorizeTool(record.name) == ToolCategory.FILE_EDIT -> {
                             FileChangeToolCard(

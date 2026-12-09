@@ -106,6 +106,8 @@ object AgentTools {
     const val ADB_SCREENSHOT = "adb_screenshot"
     const val ADB_UI_TREE = "adb_ui_tree"
     const val ADB_SHELL = "adb_shell"
+    /** Derle → kur → aç → çökme denetimi (tek adımda Android geliştirme döngüsü). */
+    const val ANDROID_RUN = "android_run"
 
     /** Tüm yerleşik araç adları (ad normalleştirme ve "bunu mu demek istedin" önerileri için). */
     val ALL_NAMES: Set<String> by lazy {
@@ -163,6 +165,7 @@ object AgentTools {
             ADB_SCREENSHOT,
             ADB_UI_TREE,
             ADB_SHELL,
+            ANDROID_RUN,
         )
     }
 
@@ -211,7 +214,7 @@ object AgentTools {
         RUN_SHELL, TERMUX_RUN, TERMUX_BG_START, TERMUX_BG_STOP,
         GITHUB_PULL, GITHUB_PUSH, GITHUB_RUN_WORKFLOW, GITHUB_CREATE_PR, GITHUB_CREATE_BRANCH, GITHUB_COMMENT,
         INSTALL_SKILL, VERIFY_PROJECT,
-        ADB_INSTALL, ADB_SHELL,
+        ADB_INSTALL, ADB_SHELL, ANDROID_RUN,
     )
 
     val READ_ONLY_SUBAGENT_TOOLS = setOf(
@@ -257,6 +260,7 @@ object AgentTools {
         name == VERIFY_PROJECT -> "Projeyi doğrula (Test/Derleme)"
         name == ADB_STATUS -> "ADB bağlantı durumu"
         name == ADB_INSTALL -> "ADB APK kur & başlat"
+        name == ANDROID_RUN -> "Derle, kur ve dene"
         name == ADB_LOGCAT -> "ADB Logcat / Crash oku"
         name == ADB_SCREENSHOT -> "ADB ekran görüntüsü"
         name == ADB_UI_TREE -> "ADB UI ağacı (Ekran düzeni)"
@@ -733,6 +737,20 @@ object AgentTools {
                     "role" to prop("string", "'research' (codebase/log exploration), 'reviewer' (code & security review), or 'planner' (architecture analysis)."),
                     "task" to prop("string", "Clear, self-contained instructions for what the subagent should investigate and return."),
                     "use_background_model" to prop("boolean", "Use the faster background model if configured (default: false)."),
+                )),
+            )))
+        }
+        if (includeAdb && includeTermux) {
+            add(ToolDefinition(function = ToolFunctionDef(
+                name = ANDROID_RUN,
+                description = "Android dev loop in ONE call: build the project in Termux (default `./gradlew assembleDebug`), find the newest APK, install it on the device, launch it, wait, then report whether it is running or crashed (with the crash stack trace). Use this after changing an Android app instead of separate build/install/logcat calls. If it reports a crash or build error, fix the code and call it again.",
+                parameters = schema(emptyList(), mapOf(
+                    "build_command" to prop("string", "Build command (default: `./gradlew assembleDebug` if gradlew exists)."),
+                    "skip_build" to prop("boolean", "Skip building and install the newest existing APK (default: false)."),
+                    "apk_path" to prop("string", "Optional APK path; default: newest file under */build/outputs/apk/."),
+                    "package" to prop("string", "Optional applicationId; default: read from app/build.gradle(.kts) or the manifest."),
+                    "wait_sec" to prop("integer", "Seconds to wait after launch before checking for a crash, 2-30 (default: 6)."),
+                    "timeout_sec" to prop("integer", "Build timeout in seconds (default: 600)."),
                 )),
             )))
         }
@@ -1521,6 +1539,20 @@ class AgentToolExecutor(
                         mutating = false, preError = preErr,
                     )
                 }
+                AgentTools.ANDROID_RUN -> {
+                    val preErr = when {
+                        adbBridge == null -> "ADB etkin değil (Ayarlar → Termux → Kablosuz ADB ya da USB)."
+                        termuxBridge == null -> "Termux köprüsü etkin değil."
+                        else -> null
+                    }
+                    val build = if (args.bool("skip_build", false)) "derleme yok" else args.str("build_command").ifBlank { "./gradlew assembleDebug" }
+                    PreparedToolCall(
+                        toolCallId, name, args, rawArgs,
+                        summary = build,
+                        detail = "Derlenecek ($build), telefona kurulup açılacak ve çökme denetlenecek.",
+                        mutating = true, preError = preErr,
+                    )
+                }
                 AgentTools.ADB_INSTALL -> {
                     val apk = args.str("apk_path").trim()
                     val pkg = args.str("launch_package").trim()
@@ -1739,6 +1771,7 @@ class AgentToolExecutor(
                 AgentTools.RUN_SUBAGENT -> execRunSubagent(p.args)
                 AgentTools.ADB_STATUS -> execAdbStatus(p.args)
                 AgentTools.ADB_INSTALL -> execAdbInstall(p.args)
+                AgentTools.ANDROID_RUN -> execAndroidRun(p.args)
                 AgentTools.ADB_LOGCAT -> execAdbLogcat(p.args)
                 AgentTools.ADB_SCREENSHOT -> execAdbScreenshot(p.args)
                 AgentTools.ADB_UI_TREE -> execAdbUiTree(p.args)
@@ -2727,6 +2760,81 @@ class AgentToolExecutor(
         return ToolExecutionResult(ok = conn.ok, modelOutput = out, displayOutput = out)
     }
 
+    private suspend fun execAndroidRun(args: JsonObject): ToolExecutionResult {
+        val adb = adbBridge ?: return ToolExecutionResult(false, "ADB etkin değil.", "ADB etkin değil.")
+        val termux = termuxBridge ?: return ToolExecutionResult(false, "Termux köprüsü etkin değil.", "Termux etkin değil.")
+        val report = StringBuilder()
+        // 1) Derle
+        if (!args.bool("skip_build", false)) {
+            val cmd = args.str("build_command").ifBlank {
+                if (backend.fileInfo("gradlew") != null) "chmod +x gradlew 2>/dev/null; ./gradlew assembleDebug" else "gradle assembleDebug"
+            }
+            val (res, note) = runTermuxInProject(cmd, "", args.int("timeout_sec", 600).coerceIn(30, 600))
+            if (res.exitCode != 0 || res.timedOut) {
+                val digest = AndroidRunSupport.buildFailureDigest(res.stdout + "\n" + res.stderr)
+                val out = "✗ Derleme başarısız (çıkış ${res.exitCode}${if (res.timedOut) ", zaman aşımı" else ""}, ${res.durationMs / 1000} sn)\n$digest" +
+                    "\n\nHataları düzeltip `android_run`'ı tekrar çağır."
+                return ToolExecutionResult(false, out, out.take(5000))
+            }
+            report.append("✓ Derlendi (${res.durationMs / 1000} sn)")
+            if (note.isNotBlank() && "↓0]" !in note) report.append(" ").append(note.lineSequence().first())
+            report.append('\n')
+        }
+        // 2) APK
+        val root = termuxMirrorRoot.ifBlank { backend.nativeDir?.absolutePath.orEmpty() }
+        val apk = args.str("apk_path").trim().let { p ->
+            when {
+                p.isBlank() -> {
+                    val find = "find ${AdbBridge.shellQuote(root.ifBlank { "." })} -path '*/build/outputs/apk/*' -name '*.apk' -printf '%T@ %p\\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2-"
+                    runCatching { termux.exec(termuxUrl, termuxToken, find, "", 30).stdout.trim() }.getOrDefault("")
+                }
+                p.startsWith("/") || p.startsWith("~") -> p
+                root.isNotBlank() -> "$root/${p.removePrefix("./")}"
+                else -> p
+            }
+        }
+        if (apk.isBlank()) {
+            val out = report.toString() + "✗ APK bulunamadı (build/outputs/apk altında). `apk_path` verin ya da derleme görevini kontrol edin."
+            return ToolExecutionResult(false, out, out)
+        }
+        // 3) Paket adı
+        var pkg = args.str("package").trim().ifBlank { AndroidRunSupport.detectPackage { path: String -> if (backend.fileInfo(path) == null) null else runCatching { backend.readFile(path, 200_000) }.getOrNull() } }
+        if (pkg.isBlank()) {
+            pkg = runCatching {
+                termux.exec(termuxUrl, termuxToken, "aapt2 dump packagename ${AdbBridge.shellPathExpr(apk)} 2>/dev/null || aapt dump badging ${AdbBridge.shellPathExpr(apk)} 2>/dev/null | sed -n \"s/.*package: name='\\([^']*\\)'.*/\\1/p\"", "", 30).stdout.trim().lineSequence().firstOrNull().orEmpty()
+            }.getOrDefault("")
+        }
+        // 4) Kur ve aç (logcat önce temizlenir: yalnızca bu çalıştırmanın çökmesi görünsün)
+        runCatching { adb.logcat(termuxUrl, termuxToken, adbTarget, clearFirst = true) }
+        val install = adb.installApk(termuxUrl, termuxToken, adbTarget, apk, launchPackage = pkg)
+        if (!install.ok) {
+            val out = report.toString() + "✗ Kurulum başarısız:\n" + install.modelOutput.take(3000)
+            return ToolExecutionResult(false, out, out.take(5000))
+        }
+        report.append("✓ Kuruldu: ").append(apk.substringAfterLast('/')).append('\n')
+        if (pkg.isBlank()) {
+            report.append("! Paket adı bulunamadı; uygulama açılmadı. `package` parametresiyle tekrar deneyin.")
+            return ToolExecutionResult(true, report.toString(), report.toString())
+        }
+        report.append("✓ Açıldı: ").append(pkg).append('\n')
+        // 5) Bekle ve denetle
+        kotlinx.coroutines.delay(args.int("wait_sec", 6).coerceIn(2, 30) * 1000L)
+        val crash = runCatching { adb.logcat(termuxUrl, termuxToken, adbTarget, packageName = pkg, crashOnly = true, lines = 120).modelOutput }.getOrDefault("")
+        val alive = runCatching { adb.shell(termuxUrl, termuxToken, adbTarget, "pidof $pkg", timeoutSec = 15) }.getOrNull()
+        val running = alive != null && alive.ok && Regex("\\b\\d{2,}\\b").containsMatchIn(alive.modelOutput.substringAfter('\n', ""))
+        val trace = AndroidRunSupport.crashTrace(crash, pkg)
+        return if (trace.isNotBlank() || !running) {
+            val out = report.toString() + "✗ Uygulama " + (if (trace.isNotBlank()) "çöktü" else "çalışmıyor (süreç bulunamadı)") + ".\n" +
+                trace.ifBlank { "Çökme kaydı yok; uygulama hemen kapanmış olabilir. `adb_logcat` ile ayrıntıya bakın." } +
+                "\n\nHatanın nedenini bulup düzelt, sonra `android_run`'ı tekrar çağır."
+            ToolExecutionResult(false, out, out.take(5000))
+        } else {
+            report.append("✓ ${args.int("wait_sec", 6).coerceIn(2, 30)} sn sonra uygulama çalışıyor, çökme yok.")
+            report.append("\nİpucu: ekranı görmek için `adb_screenshot`.")
+            ToolExecutionResult(true, report.toString(), report.toString())
+        }
+    }
+
     private suspend fun execAdbInstall(args: JsonObject): ToolExecutionResult {
         val bridge = adbBridge ?: return ToolExecutionResult(false, "ADB etkin değil (Termux köprüsü ya da USB cihazı gerekli).", "ADB etkin değil.")
         val rawPath = args.str("apk_path").trim()
@@ -2871,6 +2979,9 @@ object AgentSystemPrompt {
             if (termuxMirrorRoot.isNotBlank()) {
                 append("  - Termux commands run in a synced copy of the project at `$termuxMirrorRoot` (default cwd). Project files are synced in before each command and changed sources are synced back after, automatically. Build outputs (`build/`, `node_modules/`…) stay only in that copy, e.g. `$termuxMirrorRoot/app/build/outputs/apk/debug/app-debug.apk`; `adb_install` resolves relative APK paths there.\n")
             }
+        }
+        if (hasAdb && hasTermux) {
+            append("- Android dev loop: after changing an Android app, call `android_run` (build → install → launch → crash check in one step). On a build error or crash it returns the errors/stack trace: fix and call it again until it reports the app running.\n")
         }
         if (hasAdb) {
             append("- ADB to an Android device (`adb_status`, `adb_install`, `adb_logcat`, `adb_screenshot`, `adb_ui_tree`, `adb_shell`)${loadHint("adb")}: install APKs, read crash logs, screenshots, UI coordinates, taps/inputs.\n")

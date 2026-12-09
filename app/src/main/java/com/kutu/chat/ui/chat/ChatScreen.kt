@@ -134,6 +134,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
@@ -179,7 +180,7 @@ private val AGENT_SUGGESTIONS = listOf(
     Suggestion(Icons.Default.FolderOpen, "Projeyi incele", "Proje yapısını incele ve ana dosyaları kısaca özetle"),
     Suggestion(Icons.Default.BugReport, "Hata bul", "Projede olası hata veya iyileştirme noktalarını tara ve raporla"),
     Suggestion(Icons.Default.Code, "Özellik ekle", "Projeye yeni bir özellik ekle: "),
-    Suggestion(Icons.Default.Terminal, "Derle ve dene", "Projeyi derle ya da çalıştır; hata çıkarsa düzelt ve tekrar dene"),
+    Suggestion(Icons.Default.Terminal, "Derle ve dene", "Projeyi derle ve çalıştır (Android uygulamasıysa android_run ile telefona kurup dene); hata ya da çökme olursa düzelt ve tekrar dene"),
 )
 
 private enum class PickerMode { SELECT, COMPARE }
@@ -681,6 +682,13 @@ fun ChatScreen(
             onOpenGitHub = { showWorkspaceControls = false; showGitHubSync = true },
             onOpenSettings = { showWorkspaceControls = false; onOpenSettings() },
             onOpenTerminal = { showWorkspaceControls = false; onOpenTerminal() },
+            onBuildAndRun = if (settings.termuxEnabled && settings.adbEnabled && generation == null) {
+                {
+                    showWorkspaceControls = false
+                    vm.input = "Projeyi android_run ile derle, telefona kur ve dene. Derleme hatası ya da çökme olursa nedenini bulup düzelt ve uygulama sorunsuz açılana kadar tekrar dene."
+                    vm.send()
+                }
+            } else null,
             onChangeWorkspace = { showWorkspaceControls = false; showWorkspacePicker = true },
             onDismiss = { showWorkspaceControls = false },
         )
@@ -949,6 +957,7 @@ private fun WorkspaceControlSheet(
     onOpenGitHub: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenTerminal: () -> Unit = {},
+    onBuildAndRun: (() -> Unit)? = null,
     onChangeWorkspace: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1032,6 +1041,10 @@ private fun WorkspaceControlSheet(
                         onClick = onOpenGitHub,
                     )
                     HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    if (onBuildAndRun != null) {
+                        ControlSheetRow(Icons.Default.PlayArrow, "Derle ve telefonda dene", "Ajan derler, kurar, açar; çökerse düzeltip tekrar dener", onClick = onBuildAndRun)
+                        HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    }
                     if (termuxEnabled) {
                         ControlSheetRow(Icons.Default.Terminal, "Terminal", "Komut çalıştır, ortam kur (Android, Node, Python), süreçleri yönet", onClick = onOpenTerminal)
                         HorizontalDivider(modifier = Modifier.padding(horizontal = 14.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
