@@ -638,8 +638,8 @@ class ChatEngine(
      */
     private suspend fun runAgentGeneration(
         chat: ChatEntity,
-        ref: ModelRef,
-        settings: com.kutu.chat.data.AppSettings,
+        initialRef: ModelRef,
+        initialSettings: com.kutu.chat.data.AppSettings,
         baseContext: List<ChatMessageDto>,
         carry: VersionCarry?,
         startedAt: Long,
@@ -648,6 +648,10 @@ class ChatEngine(
         hadImages: Boolean,
     ) {
         val chatId = chat.id
+        // Görev ortasında model hata verirse yedek modele geçilebilir (bkz. pickFallback).
+        var ref = initialRef
+        var settings = initialSettings
+        var fallbackUsed = false
         var completionTokens = initialCompletionTokens
         var sendTemperature = initialSendTemperature
         var firstTokenMs = 0L
@@ -1040,7 +1044,33 @@ class ChatEngine(
                             publish()
                             continue
                         }
-                        if (!e.retriable || attempt >= retryDelaysMs.size) throw e
+                        if (!e.retriable || attempt >= retryDelaysMs.size) {
+                            val fb = if (!fallbackUsed && shouldFallback(e)) pickFallback(ref) else null
+                            if (fb == null) throw e
+                            // Yedek modele geç ve aynı adımı onunla yeniden dene; konuşma (araç sonuçları dahil) korunur.
+                            fallbackUsed = true
+                            val failed = ref
+                            ref = fb
+                            settings = settingsStore.settings.value.forProvider(fb.provider)
+                            completionTokens = Providers.byId(fb.provider)?.completionTokensParam == true
+                            sendTemperature = true
+                            sendStreamOptions = true
+                            attempt = 0
+                            if (usePromptFallback) {
+                                usePromptFallback = false
+                                conversation[0] = buildConversationSystem(promptFallback = false)
+                            }
+                            if ("generativelanguage.googleapis.com" !in settings.baseUrl) {
+                                for (i in conversation.indices) conversation[i] = com.kutu.chat.data.api.ThoughtSignatures.strip(conversation[i])
+                            }
+                            val why = e.code.takeIf { it > 0 }?.let { "hata $it" } ?: "bağlantı sorunu"
+                            if (fullText.isNotEmpty()) fullText.append("\n\n")
+                            fullText.append("_${failed.display} yanıt veremedi ($why); ${fb.display} ile devam edildi._")
+                            current = current.copy(model = fb.key)
+                            notice = "${failed.display} yanıt veremedi; ${fb.display} ile devam ediliyor…"
+                            publish()
+                            continue
+                        }
                         val wait = retryDelaysMs[attempt]
                         attempt++
                         notice = "Bağlantı koptu, yeniden deneniyor ($attempt/${retryDelaysMs.size})…"
@@ -1519,6 +1549,22 @@ class ChatEngine(
         if (failure == null) {
             tracked { postProcess(chatId) }
         }
+    }
+
+    /** Kullanıcının hatası olmayan, başka modelle aşılabilecek hatalar (anahtar, kota, model yok, sunucu, bağlantı). */
+    private fun shouldFallback(e: ApiException): Boolean =
+        e.code == 0 || e.code in setOf(400, 401, 402, 403, 404, 408, 410, 413, 422, 429) || e.code >= 500
+
+    /** Ayar: "" = arka plan modeli (farklıysa), "off" = kapalı, aksi halde ModelRef anahtarı. Sağlayıcısı yapılandırılmış olmalı. */
+    private fun pickFallback(current: ModelRef): ModelRef? {
+        val s = settingsStore.settings.value
+        val choice = when (s.agentFallback) {
+            "off" -> return null
+            "" -> s.memoryRef
+            else -> ModelRef.parse(s.agentFallback)
+        }
+        if (choice.model.isBlank() || choice == current || choice.provider !in s.configuredProviders) return null
+        return choice
     }
 
     private class ToolCallAccumulator {

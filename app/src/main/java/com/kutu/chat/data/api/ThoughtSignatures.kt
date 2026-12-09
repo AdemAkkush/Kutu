@@ -57,5 +57,10 @@ object ThoughtSignatures {
         }
     }
 
+    /** Başka sağlayıcıya geçerken Gemini/OpenRouter'a özgü alanları kaldırır (katı sağlayıcılar bilinmeyen alanı reddeder). */
+    fun strip(m: ChatMessageDto): ChatMessageDto =
+        if (m.reasoningDetails == null && m.toolCalls.none { it.extraContent != null }) m
+        else m.copy(reasoningDetails = null, toolCalls = m.toolCalls.map { it.copy(extraContent = null) })
+
     fun toArray(list: List<JsonObject>): JsonArray? = if (list.isEmpty()) null else JsonArray(list.map { it as JsonElement })
 }

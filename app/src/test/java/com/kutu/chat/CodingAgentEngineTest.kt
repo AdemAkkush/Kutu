@@ -218,4 +218,28 @@ class CodingAgentEngineTest {
         assertTrue(assistant.content.contains("hello.txt oluşturuldu"))
         assertEquals(1, AgentToolEvents.parse(assistant.toolEvents).size)
     }
+
+    @Test fun agentSwitchesToFallbackModelWhenModelFailsMidTask() = runBlocking {
+        settings.update { it.copy(customBaseUrl = server.url("/fb/v1").toString().trimEnd('/'), agentFallback = "custom:yedek-model") }
+        server.enqueue(sse("""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","extra_content":{"google":{"thought_signature":"SIG"}},"function":{"name":"read_file","arguments":"{\"path\":\"Main.kt\"}"}}]},"finish_reason":"tool_calls"}]}"""))
+        server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"message":"quota exceeded"}}"""))
+        server.enqueue(sse("""{"choices":[{"delta":{"content":"Dosya okundu, v1 yazıyor."},"finish_reason":"stop"}]}"""))
+        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"Başlık"}}]}"""))
+
+        val chatId = engine.createChat(model = "test-model", workspaceUri = projectDir.absolutePath, workspaceName = "agent_proj", agentAutoApprove = true)
+        engine.send(chatId, "Main.kt ne yazdırıyor?")
+        waitIdle(chatId)
+
+        server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS); server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)
+        val third = server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)!!
+        assertTrue(third.path!!, third.path!!.startsWith("/fb/v1/chat/completions"))
+        val body = third.body.readUtf8()
+        assertTrue(body.contains("\"model\":\"yedek-model\""))
+        assertTrue("araç sonucu korunmalı", body.contains("println"))
+        assertTrue("Gemini'ye özgü alan başka sağlayıcıya gitmemeli", !body.contains("extra_content"))
+        val assistant = db.messageDao().list(chatId).last { it.role == ROLE_ASSISTANT }
+        assertEquals(STATUS_DONE, assistant.status)
+        assertTrue(assistant.content, assistant.content.contains("yedek-model ile devam edildi"))
+        assertTrue(assistant.content.contains("v1 yazıyor"))
+    }
 }

@@ -127,7 +127,8 @@ import com.kutu.chat.ui.components.ModelPickerSheet
 import com.kutu.chat.ui.components.ProviderDot
 import kotlin.math.roundToInt
 
-private enum class PickerTarget { DEFAULT, BACKGROUND }
+private enum class PickerTarget { DEFAULT, BACKGROUND, FALLBACK, PROBE }
+private typealias PS = com.kutu.chat.domain.ModelProbe.Status
 private enum class SettingsCleanConfirm { UNPINNED, ALL }
 
 private enum class SettingsPage(val title: String) {
@@ -217,7 +218,12 @@ fun SettingsScreen(
                     onEditProvider = { editingProvider = it },
                 )
                 SettingsPage.GENERATION -> GenerationSubPage(settings = settings, vm = vm)
-                SettingsPage.AGENT -> AgentSubPage(settings = settings, vm = vm)
+                SettingsPage.AGENT -> AgentSubPage(
+                    settings = settings,
+                    vm = vm,
+                    onPickFallback = { picker = PickerTarget.FALLBACK },
+                    onPickProbe = { picker = PickerTarget.PROBE },
+                )
                 SettingsPage.GITHUB -> GitHubSubPage(settings = settings, vm = vm)
                 SettingsPage.TERMUX -> TermuxSubPage(settings = settings, vm = vm, onOpenTerminal = onOpenTerminal)
                 SettingsPage.ADB -> AdbSubPage(settings = settings, vm = vm, onOpenTermux = { page = SettingsPage.TERMUX })
@@ -238,15 +244,27 @@ fun SettingsScreen(
 
     picker?.let { target ->
         ModelPickerSheet(
-            current = if (target == PickerTarget.DEFAULT) settings.defaultRef else settings.memoryRef,
+            current = when (target) {
+                PickerTarget.DEFAULT -> settings.defaultRef
+                PickerTarget.BACKGROUND -> settings.memoryRef
+                PickerTarget.FALLBACK -> if (settings.agentFallback.isBlank() || settings.agentFallback == "off") settings.memoryRef else com.kutu.chat.domain.ModelRef.parse(settings.agentFallback)
+                PickerTarget.PROBE -> vm.probeRef ?: settings.defaultRef
+            },
             state = modelsState,
             settings = settings,
-            title = if (target == PickerTarget.DEFAULT) "Varsayılan sohbet modeli" else "Arka plan modeli",
+            title = when (target) {
+                PickerTarget.DEFAULT -> "Varsayılan sohbet modeli"
+                PickerTarget.BACKGROUND -> "Arka plan modeli"
+                PickerTarget.FALLBACK -> "Yedek model"
+                PickerTarget.PROBE -> "Sınanacak model"
+            },
             session = vm.session,
             onSelect = { ref ->
-                vm.update {
-                    if (target == PickerTarget.DEFAULT) it.copy(defaultProvider = ref.provider, defaultModel = ref.model)
-                    else it.copy(memoryProvider = ref.provider, memoryModel = ref.model)
+                when (target) {
+                    PickerTarget.DEFAULT -> vm.update { it.copy(defaultProvider = ref.provider, defaultModel = ref.model) }
+                    PickerTarget.BACKGROUND -> vm.update { it.copy(memoryProvider = ref.provider, memoryModel = ref.model) }
+                    PickerTarget.FALLBACK -> vm.update { it.copy(agentFallback = ref.key) }
+                    PickerTarget.PROBE -> vm.probeModel(ref)
                 }
                 picker = null
             },
@@ -602,8 +620,62 @@ private fun GenerationSubPage(settings: AppSettings, vm: SettingsViewModel) {
 }
 
 @Composable
-private fun AgentSubPage(settings: AppSettings, vm: SettingsViewModel) {
+private fun AgentSubPage(settings: AppSettings, vm: SettingsViewModel, onPickFallback: () -> Unit = {}, onPickProbe: () -> Unit = {}) {
     val context = LocalContext.current
+
+    SettingsCard("Model Dayanıklılığı", Icons.Default.Tune) {
+        Text(
+            "Görev ortasında model hata verirse (kota dolması, sunucu hatası, model kaldırılmış…) ajan yedek modelle kaldığı yerden devam eder.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val fbLabel = when (settings.agentFallback) {
+            "off" -> "Kapalı"
+            "" -> "Arka plan modeli" + settings.memoryRef.model.takeIf { it.isNotBlank() }?.let { " (${settings.memoryRef.display})" }.orEmpty()
+            else -> com.kutu.chat.domain.ModelRef.parse(settings.agentFallback).let { "${it.display} · ${com.kutu.chat.domain.Providers.name(it.provider)}" }
+        }
+        Text("Yedek model: $fbLabel", style = MaterialTheme.typography.bodyMedium)
+        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = settings.agentFallback == "", onClick = { vm.update { it.copy(agentFallback = "") } }, label = { Text("Arka plan modeli") })
+            FilterChip(selected = settings.agentFallback !in setOf("", "off"), onClick = onPickFallback, label = { Text("Model seç…") })
+            FilterChip(selected = settings.agentFallback == "off", onClick = { vm.update { it.copy(agentFallback = "off") } }, label = { Text("Kapalı") })
+        }
+        HorizontalDivider()
+        Text(
+            "Modeli sına: akışlı yanıt, araç çağırma (sonucun geri gönderilmesi dahil) ve görsel desteğini gerçek isteklerle dener.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(onClick = onPickProbe, enabled = !vm.probing, modifier = Modifier.fillMaxWidth()) {
+            Text(if (vm.probing) "Sınanıyor: ${vm.probeRef?.display.orEmpty()}…" else "Bir modeli sına")
+        }
+        vm.probeResults?.let { results ->
+            Text("${vm.probeRef?.display} · ${com.kutu.chat.domain.Providers.name(vm.probeRef?.provider.orEmpty())}", style = MaterialTheme.typography.labelLarge)
+            results.forEach { r ->
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        when (r.status) { PS.OK -> "✓"; PS.UNSUPPORTED -> "–"; PS.FAIL -> "✗" },
+                        color = when (r.status) {
+                            PS.OK -> MaterialTheme.colorScheme.primary
+                            PS.UNSUPPORTED -> MaterialTheme.colorScheme.onSurfaceVariant
+                            PS.FAIL -> MaterialTheme.colorScheme.error
+                        },
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(r.name + " · " + String.format(java.util.Locale("tr"), "%.1f sn", r.ms / 1000.0), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                        Text(r.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            val toolsOk = results.getOrNull(1)?.status == PS.OK
+            Text(
+                if (toolsOk) "Bu model ajan için uygun." else "Araç çağırmada sorun var; ajan için başka model önerilir.",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (toolsOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+        }
+    }
 
     SettingsCard("Çalışma Kuralları", Icons.Default.SmartToy) {
         ToggleRow("Yeni projelerde otonom mod (onay sormadan uygula)", settings.agentAutoApproveDefault) { v ->

@@ -939,6 +939,29 @@ class SettingsViewModel(private val c: AppContainer) : ViewModel() {
     val settings: StateFlow<AppSettings> = c.settings.settings
     val modelsState: StateFlow<ModelsState> = c.models.state
 
+    // ---- Model sınama ----
+    var probeRef by mutableStateOf<com.kutu.chat.domain.ModelRef?>(null)
+        private set
+    var probeResults by mutableStateOf<List<com.kutu.chat.domain.ModelProbe.Check>?>(null)
+        private set
+    var probing by mutableStateOf(false)
+        private set
+
+    fun probeModel(ref: com.kutu.chat.domain.ModelRef) {
+        if (probing) return
+        probing = true
+        probeRef = ref
+        probeResults = null
+        viewModelScope.launch {
+            try {
+                val s = c.settings.settings.value.forProvider(ref.provider)
+                probeResults = com.kutu.chat.domain.ModelProbe(c.api).run(s, ref.model)
+            } finally {
+                probing = false
+            }
+        }
+    }
+
     // ---- Qwen4 (ev bilgisayarı) ----
     val qwen4: StateFlow<com.kutu.chat.data.Qwen4State> = c.qwen4.state
     var qwen4Diag by mutableStateOf<List<com.kutu.chat.data.api.Qwen4DiagStep>?>(null)
